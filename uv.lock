@@ -353,7 +353,7 @@ wheels = [
 
 [[package]]
 name = "docpro"
-version = "1.0.5"
+version = "1.0.6"
 source = { virtual = "." }
 
 [package.dev-dependencies]
