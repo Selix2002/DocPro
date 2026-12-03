@@ -25,3 +25,10 @@ credentials.json
 secret.key
 /docpro-site
 /web
+
+# Testing
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml

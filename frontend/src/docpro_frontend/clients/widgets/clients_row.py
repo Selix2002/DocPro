@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget,
 )
 
+from docpro_backend.services.rut import is_valid_rut
 from docpro_frontend.clients.styles.clients_styles import (
     ACTION_BTN, CONTEXT_MENU, DELETE_BTN,
     ROW_HOVER, ROW_LAST_HOVER, ROW_LAST_NORMAL, ROW_NORMAL,
@@ -64,6 +65,11 @@ class ClientsRow(QFrame):
         # ── RUT ───────────────────────────────────────────────────────────
         rut_lbl = QLabel(row["rut"])
         rut_lbl.setStyleSheet("font-size: 16px; color: #374151; background: transparent;")
+        if not is_valid_rut(row["rut"]):
+            # Cliente antiguo con DV inválido: se acepta, pero se marca.
+            rut_lbl.setText(f"{row['rut']} ⚠")
+            rut_lbl.setToolTip("RUT inválido: el dígito verificador no corresponde.")
+            rut_lbl.setStyleSheet("font-size: 16px; color: #991B1B; background: transparent;")
         rut_lbl.setFixedWidth(130)
         layout.addWidget(rut_lbl)
 

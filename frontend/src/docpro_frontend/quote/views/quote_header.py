@@ -25,6 +25,7 @@ class QuoteHeader(QWidget):
     reject_requested       = Signal()
     number_change_requested = Signal(str)
     duplicate_requested     = Signal()
+    versions_requested      = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,8 +90,9 @@ class QuoteHeader(QWidget):
         # Action buttons
         self._history_btn = QPushButton("🕓")
         self._history_btn.setStyleSheet(S.btn_header_icon())
-        self._history_btn.setToolTip("Historial de versiones (Fase 5)")
+        self._history_btn.setToolTip("Historial de versiones")
         self._history_btn.setEnabled(False)
+        self._history_btn.clicked.connect(self.versions_requested)
         h.addWidget(self._history_btn)
         h.addSpacing(8)
 
@@ -168,6 +170,10 @@ class QuoteHeader(QWidget):
 
     def set_duplicate_enabled(self, enabled: bool) -> None:
         self._dup_btn.setEnabled(enabled)
+
+    def set_versions_enabled(self, enabled: bool) -> None:
+        """🕓 solo en documentos ya guardados."""
+        self._history_btn.setEnabled(enabled)
 
     def set_status(self, status: str) -> None:
         self._status_pill.setText(status)

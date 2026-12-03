@@ -11,12 +11,16 @@ class SubsectionCard(QFrame):
     """
     One subsection inside a section: title input + QTextEdit body + AI button stub.
     Signals:
-        data_changed      — any field edited
-        delete_requested  — user clicked the delete button
+        data_changed        — any field edited
+        move_up_requested   — user clicked ▲
+        move_down_requested — user clicked ▼
+        delete_requested    — user clicked the delete button
     """
 
-    data_changed     = Signal()
-    delete_requested = Signal()
+    data_changed        = Signal()
+    move_up_requested   = Signal()
+    move_down_requested = Signal()
+    delete_requested    = Signal()
 
     def __init__(self, position: int, title: str = "", content: str = "", parent=None):
         super().__init__(parent)
@@ -48,13 +52,25 @@ class SubsectionCard(QFrame):
 
         self._ai_btn = AiImproveButton(self._body)
 
-        del_btn = QPushButton("✕")
-        del_btn.setStyleSheet(S.btn_section_delete())
-        del_btn.clicked.connect(self.delete_requested)
+        self._up_btn = QPushButton("▲")
+        self._up_btn.setStyleSheet(S.btn_section_icon())
+        self._up_btn.setToolTip("Subir subsección")
+        self._up_btn.clicked.connect(self.move_up_requested)
+
+        self._down_btn = QPushButton("▼")
+        self._down_btn.setStyleSheet(S.btn_section_icon())
+        self._down_btn.setToolTip("Bajar subsección")
+        self._down_btn.clicked.connect(self.move_down_requested)
+
+        self._del_btn = QPushButton("✕")
+        self._del_btn.setStyleSheet(S.btn_section_delete())
+        self._del_btn.clicked.connect(self.delete_requested)
 
         title_row.addWidget(self._title_edit, 1)
         title_row.addWidget(self._ai_btn)
-        title_row.addWidget(del_btn)
+        title_row.addWidget(self._up_btn)
+        title_row.addWidget(self._down_btn)
+        title_row.addWidget(self._del_btn)
 
         root.addLayout(title_row)
         root.addWidget(self._body)
@@ -80,6 +96,12 @@ class SubsectionCard(QFrame):
 
     def set_content(self, content: str) -> None:
         self._body.setPlainText(content)
+
+    def set_move_up_enabled(self, enabled: bool) -> None:
+        self._up_btn.setEnabled(enabled)
+
+    def set_move_down_enabled(self, enabled: bool) -> None:
+        self._down_btn.setEnabled(enabled)
 
     def set_readonly(self, readonly: bool) -> None:
         self._title_edit.setReadOnly(readonly)

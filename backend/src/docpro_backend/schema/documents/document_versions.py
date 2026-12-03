@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from ..base import Base
+from ..base import UTC_NOW_DEFAULT, Base
 
 
 class DocumentVersion(Base):
@@ -19,6 +19,6 @@ class DocumentVersion(Base):
     )
     version_num: Mapped[int]
     snapshot_json: Mapped[str]
-    created_at: Mapped[str] = mapped_column(server_default="CURRENT_TIMESTAMP")
+    created_at: Mapped[str] = mapped_column(server_default=UTC_NOW_DEFAULT)
 
     document: Mapped[Document] = relationship("Document", back_populates="versions")

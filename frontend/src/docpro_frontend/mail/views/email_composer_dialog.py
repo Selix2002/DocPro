@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -188,6 +189,17 @@ class EmailComposerDialog(QDialog):
     # ── Overrides ─────────────────────────────────────────────────────
 
     def accept(self) -> None:
+        if not is_valid_recipient(self._recipient.text()):
+            dlg = QMessageBox(self)
+            dlg.setWindowTitle("Destinatario inválido")
+            dlg.setText("Escribe un correo de destino válido (ej. compras@empresa.cl).")
+            dlg.setInformativeText("Para varios destinatarios, sepáralos con comas.")
+            dlg.setIcon(QMessageBox.Icon.Warning)
+            dlg.setStyleSheet(_dialog_style(self._accent))
+            dlg.addButton("Entendido", QMessageBox.ButtonRole.RejectRole)
+            dlg.exec()
+            self._recipient.setFocus()
+            return
         if not self._pdf_attached and not self._extra_paths:
             dlg = QMessageBox(self)
             dlg.setWindowTitle("Sin adjuntos")
@@ -341,3 +353,12 @@ QPushButton {{
 }}
 QPushButton:hover {{ background: #E5E7EB; }}
 """
+
+
+_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;.]{2,}$")
+
+
+def is_valid_recipient(text: str) -> bool:
+    """Uno o más correos separados por comas, cada uno con forma usuario@dominio.tld."""
+    parts = [p.strip() for p in (text or "").split(",")]
+    return bool(parts) and all(p and _EMAIL_RE.match(p) for p in parts)

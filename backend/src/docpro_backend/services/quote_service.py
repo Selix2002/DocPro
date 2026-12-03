@@ -7,6 +7,17 @@ from docpro_backend.repositories.config.company_profile import CompanyProfileRep
 from docpro_backend.repositories.documents.document_versions import DocumentVersionRepository
 from docpro_backend.repositories.quotes.quotes import QuoteRepository
 from docpro_backend.services.number_service import next_number, sync_counter
+from docpro_backend.services.observations import observations_plain_text
+
+
+def _observations(data: QuoteInput) -> tuple[str | None, str | None]:
+    """(observations, observations_json) a guardar. El editor solo envía el
+    árbol: entonces el texto plano se deriva de él (si no, la búsqueda pierde las
+    observaciones). Un texto plano recibido explícitamente se respeta."""
+    if data.observations_json:
+        plain = data.observations or observations_plain_text(data.observations_json)
+        return plain, json.dumps(data.observations_json, ensure_ascii=False)
+    return data.observations, None
 
 
 def create_quote(session: Session, data: QuoteInput) -> QuoteReadModel:
@@ -16,12 +27,12 @@ def create_quote(session: Session, data: QuoteInput) -> QuoteReadModel:
     else:
         number = next_number(session, "quote")
     repo = QuoteRepository(session)
-    obs_json_str = json.dumps(data.observations_json, ensure_ascii=False) if data.observations_json else None
+    observations, obs_json_str = _observations(data)
     doc, quote = repo.create(
         client_id=data.client_id,
         number=number,
         issue_date=data.issue_date,
-        observations=data.observations,
+        observations=observations,
         observations_json=obs_json_str,
         show_iva=data.show_iva,
         items=[
@@ -42,11 +53,11 @@ def create_quote(session: Session, data: QuoteInput) -> QuoteReadModel:
 
 def update_quote(session: Session, document_id: int, data: QuoteInput) -> QuoteReadModel:
     repo = QuoteRepository(session)
-    obs_json_str = json.dumps(data.observations_json, ensure_ascii=False) if data.observations_json else None
+    observations, obs_json_str = _observations(data)
     repo.update(
         document_id=document_id,
         issue_date=data.issue_date,
-        observations=data.observations,
+        observations=observations,
         observations_json=obs_json_str,
         show_iva=data.show_iva,
         items=[
@@ -124,7 +135,13 @@ def get_company(session: Session):
     return CompanyProfileReadModel.from_orm(profile) if profile else None
 
 
-def _save_snapshot(session: Session, quote: QuoteReadModel) -> None:
+def save_exit_version(session: Session, document_id: int) -> bool:
+    """Al terminar una sesión de edición: nueva versión solo si el contenido
+    cambió desde la última. Devuelve True si se creó."""
+    return _save_snapshot(session, get_quote(session, document_id), only_if_changed=True)
+
+
+def _save_snapshot(session: Session, quote: QuoteReadModel, only_if_changed: bool = False) -> bool:
     snapshot = {
         "version": 1,
         "document": {
@@ -137,6 +154,7 @@ def _save_snapshot(session: Session, quote: QuoteReadModel) -> None:
             "issue_date": quote.issue_date,
             "observations": quote.observations,
             "observations_json": quote.observations_json,
+            "show_iva": quote.show_iva,
             "neto": quote.neto,
             "iva": quote.iva,
             "total": quote.total,
@@ -152,7 +170,11 @@ def _save_snapshot(session: Session, quote: QuoteReadModel) -> None:
             for i in quote.items
         ],
     }
-    DocumentVersionRepository(session).save_snapshot(
+    repo = DocumentVersionRepository(session)
+    if only_if_changed and repo.latest_snapshot(quote.document_id) == json.loads(json.dumps(snapshot)):
+        return False
+    repo.save_snapshot(
         document_id=quote.document_id,
         snapshot_json=json.dumps(snapshot, ensure_ascii=False),
     )
+    return True

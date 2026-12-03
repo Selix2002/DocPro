@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal
 
+from docpro_backend.services.money import calc_totals, fmt_clp, fmt_qty, line_subtotal, parse_number
 from docpro_frontend.quote.styles import quote_styles as S
 from docpro_frontend.quote.views.totals_bar import TotalsBar
 
@@ -16,16 +17,15 @@ _COL_DEL   = 4
 _HEADERS = ["Cantidad", "Descripción", "Valor unitario", "Subtotal", ""]
 
 
-def _fmt_clp(value: float) -> str:
-    return f"$ {int(round(value)):,}".replace(",", ".")
+_fmt_clp = fmt_clp
+
+# Regla de parseo de la sección 2: devuelve None si el texto no es un número válido.
+_parse_float = parse_number
 
 
-def _parse_float(text: str) -> float:
-    clean = text.replace("$", "").replace(".", "").replace(",", ".").strip()
-    try:
-        return max(0.0, float(clean))
-    except ValueError:
-        return 0.0
+def _value(widget) -> float:
+    """Valor numérico de una celda; una entrada inválida cuenta como 0."""
+    return parse_number(widget.text()) or 0.0
 
 
 class ItemsTable(QWidget):
@@ -89,8 +89,8 @@ class ItemsTable(QWidget):
             price_w = self._table.cellWidget(r, _COL_PRICE)
             if qty_w is None or desc_w is None or price_w is None:
                 continue
-            qty   = _parse_float(qty_w.text())
-            price = _parse_float(price_w.text())
+            qty   = _value(qty_w)
+            price = _value(price_w)
             rows.append({
                 "position":    r + 1,
                 "quantity":    qty,
@@ -108,11 +108,10 @@ class ItemsTable(QWidget):
             qty_w   = self._table.cellWidget(row, _COL_QTY)
             desc_w  = self._table.cellWidget(row, _COL_DESC)
             price_w = self._table.cellWidget(row, _COL_PRICE)
-            qty_w.setText(str(int(item["quantity"]) if item["quantity"] == int(item["quantity"]) else item["quantity"]))
+            qty_w.setText(fmt_qty(item["quantity"]))
             desc_w.setText(item.get("description", ""))
-            price_w.setText(str(int(item["unit_price"]) if item["unit_price"] == int(item["unit_price"]) else item["unit_price"]))
-            sub = item.get("subtotal", round(item["quantity"] * item["unit_price"], 2))
-            self._set_subtotal(row, sub)
+            price_w.setText(fmt_qty(item["unit_price"]))
+            self._set_subtotal(row, line_subtotal(item["quantity"], item["unit_price"]))
         self._adjust_height()
         self._recalc_totals()
 
@@ -206,12 +205,21 @@ class ItemsTable(QWidget):
         price_w = self._table.cellWidget(row, _COL_PRICE)
         if qty_w is None or price_w is None:
             return
-        qty   = _parse_float(qty_w.text())
-        price = _parse_float(price_w.text())
-        subtotal = round(qty * price, 2)
-        self._set_subtotal(row, subtotal)
+        self._mark_invalid(qty_w)
+        self._mark_invalid(price_w)
+        self._set_subtotal(row, line_subtotal(_value(qty_w), _value(price_w)))
         self._recalc_totals()
         self.data_changed.emit()
+
+    @staticmethod
+    def _mark_invalid(widget: QLineEdit) -> None:
+        """Borde rojo y tooltip si la celda no contiene un número válido."""
+        invalid = parse_number(widget.text()) is None
+        if widget.property("invalid") == invalid:
+            return
+        widget.setProperty("invalid", invalid)
+        widget.setStyleSheet(S.item_cell_input() + (S.item_cell_invalid() if invalid else ""))
+        widget.setToolTip("Número inválido (ejemplos: 2,5 · 1.234 · 1.234,5)" if invalid else "")
 
     def _set_subtotal(self, row: int, value: float) -> None:
         item = self._table.item(row, _COL_SUB)
@@ -223,15 +231,14 @@ class ItemsTable(QWidget):
         item.setText(_fmt_clp(value))
 
     def _recalc_totals(self) -> None:
-        neto = 0.0
+        lines = []
         for r in range(self._table.rowCount()):
             qty_w   = self._table.cellWidget(r, _COL_QTY)
             price_w = self._table.cellWidget(r, _COL_PRICE)
             if qty_w and price_w:
-                neto += round(_parse_float(qty_w.text()) * _parse_float(price_w.text()), 2)
-        neto  = round(neto, 2)
-        iva   = round(neto * 0.19, 2)
-        total = round(neto + iva, 2)
+                lines.append((_value(qty_w), _value(price_w)))
+        # Siempre con IVA: TotalsBar muestra 0 y Total = Neto cuando está apagado.
+        _, neto, iva, total = calc_totals(lines)
         self._totals.update_totals(neto, iva, total)
         self.totals_changed.emit(neto, iva, total)
 

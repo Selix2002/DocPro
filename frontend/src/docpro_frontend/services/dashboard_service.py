@@ -108,22 +108,8 @@ def _fetch() -> dict:
 
 
 def _rel_time(dt_str: str) -> str:
-    """Convert a stored datetime string to a Spanish relative label."""
-    if not dt_str:
-        return ""
-    try:
-        dt = datetime.strptime(dt_str[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return ""
-    seconds = (datetime.now() - dt).total_seconds()
-    if seconds < 120:
-        return "hace un momento"
-    if seconds < 3600:
-        return f"hace {int(seconds // 60)} min"
-    if seconds < 7200:
-        return "hace 1 h"
-    if seconds < 86400:
-        return f"hace {int(seconds // 3600)} h"
-    if seconds < 172800:
-        return "ayer"
-    return f"hace {int(seconds // 86400)} días"
+    """Convert a stored datetime string to a Spanish relative label (UTC ``…Z``
+    or legacy local time)."""
+    from docpro_frontend.services.history_service import _rel_time as rel_time
+
+    return rel_time(dt_str)

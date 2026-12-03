@@ -2,7 +2,10 @@ from PySide6.QtWidgets import QPushButton, QTextEdit, QMessageBox
 from PySide6.QtCore import QThreadPool
 
 import docpro_frontend.theme as _th
+from docpro_frontend.services import connectivity
 from docpro_frontend.services.worker import Worker
+
+_OFFLINE_TIP = "Sin conexión a internet"
 
 
 class AiImproveButton(QPushButton):
@@ -17,8 +20,32 @@ class AiImproveButton(QPushButton):
     def __init__(self, text_field: QTextEdit, parent=None):
         super().__init__("✦  Mejorar redacción", parent)
         self._field = text_field
+        # Habilitado = lo permite el formulario (no solo lectura), no está
+        # trabajando y hay conexión.
+        self._allowed = True
+        self._busy = False
+        mon = connectivity.monitor()
+        self._offline = not mon.is_online()
+        mon.changed.connect(self._on_connectivity)
         self.setStyleSheet(self._qss())
         self.clicked.connect(self._on_click)
+        self._apply_enabled()
+
+    def setEnabled(self, enabled: bool) -> None:  # noqa: N802 (API de Qt)
+        self._allowed = bool(enabled)
+        self._apply_enabled()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (API de Qt)
+        super().showEvent(event)
+        connectivity.monitor().refresh()
+
+    def _on_connectivity(self, online: bool) -> None:
+        self._offline = not online
+        self._apply_enabled()
+
+    def _apply_enabled(self) -> None:
+        super().setEnabled(self._allowed and not self._busy and not self._offline)
+        self.setToolTip(_OFFLINE_TIP if self._offline else "")
 
     # ── Internal ──────────────────────────────────────────────────────
 
@@ -45,7 +72,8 @@ QPushButton:disabled {{
         text = self._field.toPlainText().strip()
         if not text:
             return
-        self.setEnabled(False)
+        self._busy = True
+        self._apply_enabled()
         self.setText("Mejorando…")
 
         def run():
@@ -102,7 +130,8 @@ QPushButton:disabled {{
         QMessageBox.critical(self, "Error inesperado", msg)
 
     def _reset(self) -> None:
-        self.setEnabled(True)
+        self._busy = False
+        self._apply_enabled()
         self.setText("✦  Mejorar redacción")
 
     def _show_suggestion_bubble(self, suggestion: str) -> None:

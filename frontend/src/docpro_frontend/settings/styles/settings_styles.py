@@ -398,6 +398,11 @@ def counter_label_next() -> str:
     return f"font-size: 13px; color: {t['muted']}; background: transparent;"
 
 
+def counter_label_warn() -> str:
+    t = _t()
+    return f"font-size: 12px; color: {t['amber']}; background: transparent;"
+
+
 def counter_tag() -> str:
     t = _t()
     return (

@@ -373,10 +373,11 @@
   {% endfor %}
   {% endmacro %}
 
-  {% if quote.observations_json %}
+  {% set obs_tree = quote.observations_json | prune_obs %}
+  {% if obs_tree %}
   <div class="obs-section">
     <p class="obs-title">Observaciones</p>
-    {{ render_obs(quote.observations_json) }}
+    {{ render_obs(obs_tree) }}
   </div>
   {% elif quote.observations %}
   <div class="obs-section">

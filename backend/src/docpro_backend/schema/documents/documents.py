@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import CheckConstraint, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from ..base import Base
+from ..base import UTC_NOW_DEFAULT, Base
 
 
 class Document(Base):
@@ -20,10 +20,10 @@ class Document(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     type: Mapped[str]
     number: Mapped[str] = mapped_column(unique=True)
-    status: Mapped[str] = mapped_column(server_default="'Borrador'")
+    status: Mapped[str] = mapped_column(server_default="Borrador")
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
-    created_at: Mapped[str] = mapped_column(server_default="CURRENT_TIMESTAMP")
-    updated_at: Mapped[str] = mapped_column(server_default="CURRENT_TIMESTAMP")
+    created_at: Mapped[str] = mapped_column(server_default=UTC_NOW_DEFAULT)
+    updated_at: Mapped[str] = mapped_column(server_default=UTC_NOW_DEFAULT)
     finalized_at: Mapped[str | None]
     sent_at: Mapped[str | None]
 

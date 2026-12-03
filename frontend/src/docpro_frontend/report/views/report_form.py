@@ -108,6 +108,8 @@ class ReportForm(QWidget):
         """Populate form from a ReportReadModel."""
         self._meta_row.set_number(rm.number)
         self._meta_row.lock_number()
+        if getattr(rm, "issue_date", ""):
+            self._meta_row.set_issue_date(rm.issue_date)
 
         self._client.set_rut(rm.client_rut)
         self._client.fill_client(

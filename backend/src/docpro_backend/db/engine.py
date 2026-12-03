@@ -8,7 +8,9 @@ back to the legacy location so the old DB can be located and moved.
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 
 from sqlalchemy import create_engine, event
@@ -20,8 +22,32 @@ from .profile_context import ProfileContext
 _engine: Engine | None = None
 
 
+def fold_text(value: str | None) -> str | None:
+    """Texto para comparar sin distinguir mayúsculas ni tildes, también fuera de
+    ASCII ("Ñandú" → "nandu"). El ``LIKE``/``ILIKE`` de SQLite solo ignora
+    mayúsculas en ASCII."""
+    if value is None:
+        return None
+    decomposed = unicodedata.normalize("NFKD", str(value).casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+@event.listens_for(Engine, "connect")
+def _register_sql_functions(dbapi_conn, _record) -> None:  # noqa: ANN001 — firma de SQLAlchemy
+    """``docpro_fold(texto)`` en SQL, en toda conexión SQLite (también las de tests)."""
+    if isinstance(dbapi_conn, sqlite3.Connection):
+        dbapi_conn.create_function("docpro_fold", 1, fold_text, deterministic=True)
+
+
 def legacy_db_path() -> Path:
-    """Pre-profiles DB location. Used only during the initial migration."""
+    """Pre-profiles DB location. Used only during the initial migration.
+
+    ``DOCPRO_DB_PATH`` overrides it (tests and isolated launches)."""
+    override = os.environ.get("DOCPRO_DB_PATH")
+    if override:
+        path = Path(override)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
     if getattr(sys, "frozen", False):
         base = Path(os.environ["APPDATA"]) / "DocPro"
     else:

@@ -19,6 +19,7 @@ class SectionInput:
 class ReportInput:
     client_id: int
     number: str
+    issue_date: str | None = None  # YYYY-MM-DD; None → hoy
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class ReportReadModel:
     finalized_at: str | None
     sent_at: str | None
     sections: tuple[ReportSectionReadModel, ...]
+    issue_date: str = ""
 
     @classmethod
     def from_query(
@@ -82,4 +84,5 @@ class ReportReadModel:
             finalized_at=doc.finalized_at,
             sent_at=doc.sent_at,
             sections=tuple(ReportSectionReadModel.from_orm(s) for s in sections),
+            issue_date=report.issue_date or (doc.created_at or "")[:10],
         )

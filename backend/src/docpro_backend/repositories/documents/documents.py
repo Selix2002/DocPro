@@ -8,6 +8,32 @@ from docpro_backend.schema import Client, Document
 from ..base import BaseRepository
 
 
+# Regla confirmada (sección 2 del plan de tests): sin saltos, sin reenviar, sin retroceso.
+ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+    "Borrador": frozenset({"Finalizado"}),
+    "Finalizado": frozenset({"Enviado"}),
+    "Enviado": frozenset({"Aprobado", "Rechazado"}),
+    "Aprobado": frozenset(),
+    "Rechazado": frozenset(),
+}
+
+
+class InvalidTransitionError(ValueError):
+    """Cambio de estado de documento no permitido."""
+
+    def __init__(self, current: str, target: str, action: str | None = None):
+        self.current = current
+        self.target = target
+        what = action or f"pasar a {target}"
+        super().__init__(f"No se puede {what} un documento en estado {current}.")
+
+
+def check_transition(current: str, target: str) -> None:
+    """Lanza ``InvalidTransitionError`` si ``current → target`` no está permitido."""
+    if target not in ALLOWED_TRANSITIONS.get(current, frozenset()):
+        raise InvalidTransitionError(current, target)
+
+
 class DocumentRepository(BaseRepository[Document]):
     model = Document
 
@@ -58,6 +84,7 @@ class DocumentRepository(BaseRepository[Document]):
 
     def update_status(self, document_id: int, status: str) -> Document:
         doc = self.get_by_id(document_id)
+        check_transition(doc.status, status)
         doc.status = status
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if status == "Finalizado":

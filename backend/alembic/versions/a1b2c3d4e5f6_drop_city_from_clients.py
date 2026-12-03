@@ -24,10 +24,10 @@ def upgrade() -> None:
     columns = [col["name"] for col in inspector.get_columns("clients")]
     if "city" not in columns:
         return
-    conn.execute(sa.text("PRAGMA foreign_keys=OFF"))
-    with op.batch_alter_table("clients") as batch_op:
-        batch_op.drop_column("city")
-    conn.execute(sa.text("PRAGMA foreign_keys=ON"))
+    # DROP COLUMN nativo (SQLite >= 3.35): reconstruir la tabla con
+    # batch_alter_table falla al renombrar la temporal, porque los triggers FTS
+    # que leen ``clients`` (fts_documents_ai) apuntan a una tabla que ya no existe.
+    conn.execute(sa.text("ALTER TABLE clients DROP COLUMN city"))
 
 
 def downgrade() -> None:

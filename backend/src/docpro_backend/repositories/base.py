@@ -1,9 +1,16 @@
+from datetime import datetime, timezone
 from typing import Generic, TypeVar
 
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 T = TypeVar("T")
+
+
+def utc_now() -> str:
+    """Marca de tiempo canónica de la BD: UTC ISO 8601 con ``Z`` (mismo formato
+    que el trigger ``documents_updated_at``)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class BaseRepository(Generic[T]):

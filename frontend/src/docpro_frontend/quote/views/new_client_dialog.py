@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Signal, Qt
 
+from docpro_backend.services.rut import is_valid_rut
 from docpro_frontend.quote.styles import quote_styles as S
 
 
@@ -37,7 +38,7 @@ class NewClientDialog(QDialog):
         root.addWidget(subtitle)
         root.addSpacing(20)
 
-        self._rut   = self._field("RUT *",             "12.345.678-9", readonly=True, value=rut)
+        self._rut   = self._field("RUT *",             "12.345.678-5", readonly=True, value=rut)
         self._name  = self._field("Nombre / Razón social *", "Empresa Ejemplo SpA")
         self._addr  = self._field("Dirección",          "Calle, número, ciudad")
         self._email = self._field("Correo electrónico", "correo@empresa.cl")
@@ -50,8 +51,9 @@ class NewClientDialog(QDialog):
         root.addSpacing(8)
 
         sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: #E5E7EB;")
+        sep.setFrameShape(QFrame.Shape.NoFrame)
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background: #E5E7EB; border: none;")
         root.addWidget(sep)
         root.addSpacing(16)
 
@@ -89,6 +91,11 @@ class NewClientDialog(QDialog):
         rut  = self._rut["input"].text().strip()
         if not name or not rut:
             self._name["input"].setFocus()
+            return
+        if not is_valid_rut(rut):
+            inp = self._rut["input"]
+            inp.setStyleSheet(S.field_input() + "QLineEdit { border: 1px solid #EF4444; }")
+            inp.setToolTip("RUT inválido: el dígito verificador no corresponde.")
             return
         self.client_saved.emit(self.get_data())
         self.accept()

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from ..base import Base
+from ..base import UTC_NOW_DEFAULT, Base
 
 
 class Client(Base):
@@ -13,6 +13,6 @@ class Client(Base):
     address: Mapped[str | None]
     email: Mapped[str | None]
     phone: Mapped[str | None]
-    created_at: Mapped[str] = mapped_column(server_default="CURRENT_TIMESTAMP")
+    created_at: Mapped[str] = mapped_column(server_default=UTC_NOW_DEFAULT)
 
     documents: Mapped[list[Document]] = relationship("Document", back_populates="client")

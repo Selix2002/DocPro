@@ -188,14 +188,39 @@ class SectionBlock(QFrame):
         card = SubsectionCard(pos, title, content)
         card.data_changed.connect(self.data_changed)
         card.delete_requested.connect(lambda: self._remove_subsection(card))
+        card.move_up_requested.connect(lambda: self._move_subsection(card, -1))
+        card.move_down_requested.connect(lambda: self._move_subsection(card, 1))
         self._subs_layout.addWidget(card)
         self._subsections.append(card)
+        self._update_sub_move_buttons()
         self.data_changed.emit()
         return card
+
+    def _move_subsection(self, card: SubsectionCard, delta: int) -> None:
+        idx = self._subsections.index(card)
+        new_idx = idx + delta
+        if not 0 <= new_idx < len(self._subsections):
+            return
+        subs = self._subsections
+        subs[idx], subs[new_idx] = subs[new_idx], subs[idx]
+        for sub in subs:
+            self._subs_layout.removeWidget(sub)
+        for i, sub in enumerate(subs, 1):
+            self._subs_layout.addWidget(sub)
+            sub.set_position(i)
+        self._update_sub_move_buttons()
+        self.data_changed.emit()
 
     def _remove_subsection(self, card: SubsectionCard) -> None:
         self._subsections.remove(card)
         card.deleteLater()
         for i, sub in enumerate(self._subsections, 1):
             sub.set_position(i)
+        self._update_sub_move_buttons()
         self.data_changed.emit()
+
+    def _update_sub_move_buttons(self) -> None:
+        count = len(self._subsections)
+        for i, sub in enumerate(self._subsections):
+            sub.set_move_up_enabled(i > 0)
+            sub.set_move_down_enabled(i < count - 1)

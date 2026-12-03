@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from ..base import Base
+from ..base import UTC_NOW_DEFAULT, Base
 
 
 class SendLog(Base):
@@ -15,6 +15,6 @@ class SendLog(Base):
     )
     recipient: Mapped[str]
     subject: Mapped[str | None]
-    sent_at: Mapped[str] = mapped_column(server_default="CURRENT_TIMESTAMP")
+    sent_at: Mapped[str] = mapped_column(server_default=UTC_NOW_DEFAULT)
 
     document: Mapped[Document] = relationship("Document", back_populates="send_log")

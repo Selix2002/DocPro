@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Signal, Qt
 
+from docpro_backend.services.rut import compact_rut, is_valid_rut
 from docpro_frontend.quote.styles import quote_styles as S
 
 
@@ -11,7 +12,7 @@ class ClientSection(QFrame):
     """
     Destinatario card.
     Signals:
-        rut_entered(rut)      — user typed a RUT (len >= 3)
+        rut_entered(rut)      — user typed a RUT (3+ digits/K, already formatted)
         client_data_changed() — user edited any non-RUT client field
     Methods:
         fill_client(...)      — auto-populate fields after lookup (fields remain editable)
@@ -87,15 +88,21 @@ class ClientSection(QFrame):
         self._email["input"].setText(email or "")
         self._phone["input"].setText(phone or "")
         self._set_badge("found")
+        self._set_rut_hint("existing")
 
     def show_not_found(self) -> None:
         self._set_badge("new")
+        self._set_rut_hint("new")
+
+    def rut_is_valid(self) -> bool:
+        return is_valid_rut(self.get_rut())
 
     def clear_client_fields(self) -> None:
         for field in (self._name, self._address, self._email):
             field["input"].clear()
         self._phone["input"].setText("+56 9 ")
         self._set_badge(None)
+        self._set_rut_hint(None)
 
     def get_client_data(self) -> dict:
         return {
@@ -116,6 +123,7 @@ class ClientSection(QFrame):
         self._rut_input.clear()
         self.clear_client_fields()
         self._set_badge(None)
+        self._set_rut_hint(None)
 
     def set_readonly(self, readonly: bool) -> None:
         self._rut_input.setReadOnly(readonly)
@@ -159,7 +167,7 @@ class ClientSection(QFrame):
         row.setSpacing(6)
 
         self._rut_input = QLineEdit()
-        self._rut_input.setPlaceholderText("12.345.678-9")
+        self._rut_input.setPlaceholderText("12.345.678-5")
         self._rut_input.setStyleSheet(S.rut_input())
         row.addWidget(self._rut_input, 1)
 
@@ -167,8 +175,15 @@ class ClientSection(QFrame):
         self._rut_badge.setVisible(False)
         row.addWidget(self._rut_badge)
 
+        # Aviso de dígito verificador: error si el RUT es nuevo (no se guarda),
+        # advertencia si pertenece a un cliente existente (se acepta).
+        self._rut_hint = QLabel("")
+        self._rut_hint.setWordWrap(True)
+        self._rut_hint.setVisible(False)
+
         layout.addWidget(lbl)
         layout.addLayout(row)
+        layout.addWidget(self._rut_hint)
         return {"container": container, "input": self._rut_input}
 
     @staticmethod
@@ -210,10 +225,25 @@ class ClientSection(QFrame):
             self._rut_input.setCursorPosition(len(formatted))
             self._rut_input.blockSignals(False)
         rut = formatted.strip()
-        if len(rut) < 3:
+        # Se cuentan los caracteres tecleados, no el texto formateado ("12" → "1-2").
+        if len(compact_rut(rut)) < 3:
             self._set_badge(None)
+            self._set_rut_hint(None)
             return
         self.rut_entered.emit(rut)
+
+    def _set_rut_hint(self, client: str | None) -> None:
+        """``client``: "existing" (encontrado), "new" (no existe) o None (ocultar)."""
+        if client is None or self.rut_is_valid():
+            self._rut_hint.setVisible(False)
+            return
+        if client == "existing":
+            self._rut_hint.setText("Dígito verificador inválido. Cliente existente: se puede usar igual.")
+            self._rut_hint.setStyleSheet(S.rut_hint_warn())
+        else:
+            self._rut_hint.setText("RUT inválido: el dígito verificador no corresponde. No se guardará.")
+            self._rut_hint.setStyleSheet(S.rut_hint_error())
+        self._rut_hint.setVisible(True)
 
     def _set_badge(self, state: str | None) -> None:
         if state == "found":

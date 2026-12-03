@@ -1,11 +1,10 @@
-from datetime import datetime
-
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from docpro_backend.schema import Client, Document, Quote, QuoteItem
+from docpro_backend.services.money import calc_totals
 
-from ..base import BaseRepository
+from ..base import BaseRepository, utc_now
 
 
 class QuoteRepository(BaseRepository[Quote]):
@@ -41,7 +40,7 @@ class QuoteRepository(BaseRepository[Quote]):
         show_iva: bool = True,
         items: list[dict] | None = None,
     ) -> tuple[Document, Quote]:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = utc_now()
         doc = Document(
             type="quote", number=number, client_id=client_id, status="Borrador",
             created_at=now, updated_at=now,
@@ -50,7 +49,7 @@ class QuoteRepository(BaseRepository[Quote]):
         self._session.flush()
 
         items = items or []
-        neto, iva, total, quote_items = _calc_totals(doc.id, items)
+        neto, iva, total, quote_items = _calc_totals(doc.id, items, show_iva)
 
         quote = Quote(
             document_id=doc.id,
@@ -78,6 +77,7 @@ class QuoteRepository(BaseRepository[Quote]):
         items: list[dict] | None = None,
     ) -> tuple[Document, Quote]:
         doc, quote, _, _ = self.get_full(document_id)
+        doc.updated_at = utc_now()  # editar contenido también cuenta como modificación
         quote.issue_date = issue_date
         quote.observations = observations
         quote.observations_json = observations_json
@@ -88,7 +88,7 @@ class QuoteRepository(BaseRepository[Quote]):
         ).delete()
 
         items = items or []
-        neto, iva, total, quote_items = _calc_totals(document_id, items)
+        neto, iva, total, quote_items = _calc_totals(document_id, items, show_iva)
         quote.neto = neto
         quote.iva = iva
         quote.total = total
@@ -107,11 +107,14 @@ class QuoteRepository(BaseRepository[Quote]):
 
 
 def _calc_totals(
-    document_id: int, items: list[dict]
-) -> tuple[float, float, float, list[QuoteItem]]:
+    document_id: int, items: list[dict], show_iva: bool = True
+) -> tuple[int, int, int, list[QuoteItem]]:
+    """Pesos enteros half-up; con ``show_iva=False`` → iva 0 y total = neto."""
+    subtotals, neto, iva, total = calc_totals(
+        ((item["quantity"], item["unit_price"]) for item in items), show_iva
+    )
     quote_items = []
-    for i, item in enumerate(items):
-        subtotal = round(item["quantity"] * item["unit_price"], 2)
+    for i, (item, subtotal) in enumerate(zip(items, subtotals)):
         quote_items.append(QuoteItem(
             document_id=document_id,
             position=item.get("position", i + 1),
@@ -120,7 +123,4 @@ def _calc_totals(
             unit_price=item["unit_price"],
             subtotal=subtotal,
         ))
-    neto = round(sum(qi.subtotal for qi in quote_items), 2)
-    iva = round(neto * 0.19, 2)
-    total = round(neto + iva, 2)
     return neto, iva, total, quote_items

@@ -1,11 +1,8 @@
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel
 from PySide6.QtCore import Qt
 
+from docpro_backend.services.money import fmt_clp as _fmt_clp
 from docpro_frontend.quote.styles import quote_styles as S
-
-
-def _fmt_clp(value: float) -> str:
-    return f"$ {int(round(value)):,}".replace(",", ".")
 
 
 class TotalsBar(QWidget):

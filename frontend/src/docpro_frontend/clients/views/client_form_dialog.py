@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import re
-
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-# Accepts: 12.345.678-9  |  1.234.567-K  |  12345678-9  |  12345678-k
-_RUT_RE = re.compile(r"^\d{1,3}([.]\d{3})*-[\dkK]$|^\d{7,8}-[\dkK]$")
+from docpro_backend.services.rut import is_valid_rut
 
 _STYLE = """
 QDialog { background: #FFFFFF; }
@@ -87,7 +84,7 @@ class ClientFormDialog(QDialog):
         root.addSpacing(22)
 
         d = data or {}
-        self._rut   = self._field("RUT *",                  "12.345.678-9",        readonly=is_edit, value=d.get("rut", ""))
+        self._rut   = self._field("RUT *",                  "12.345.678-5",        readonly=is_edit, value=d.get("rut", ""))
         self._name  = self._field("Nombre / Razón social *", "Empresa Ejemplo SpA",                  value=d.get("name", ""))
         self._addr  = self._field("Dirección",               "Calle, número, ciudad",                value=d.get("address") or "")
         self._email = self._field("Correo electrónico",      "correo@empresa.cl",                    value=d.get("email") or "")
@@ -103,8 +100,9 @@ class ClientFormDialog(QDialog):
 
         root.addSpacing(8)
         sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color: #E5E7EB;")
+        sep.setFrameShape(QFrame.Shape.NoFrame)
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background: #E5E7EB; border: none;")
         root.addWidget(sep)
         root.addSpacing(16)
 
@@ -147,12 +145,14 @@ class ClientFormDialog(QDialog):
                 + "border: 1px solid #EF4444;"
             )
             return
-        if not _RUT_RE.match(rut):
+        # Al crear se exige formato y dígito verificador; al editar el RUT es de solo
+        # lectura y un cliente antiguo con DV inválido se puede seguir editando.
+        if self._client_id is None and not is_valid_rut(rut):
             QMessageBox.warning(
                 self,
                 "RUT inválido",
-                "El RUT ingresado no tiene un formato válido.\n"
-                "Ejemplo correcto: 12.345.678-9",
+                "El RUT no es válido: revisa el formato y el dígito verificador.\n"
+                "Ejemplo correcto: 12.345.678-5",
             )
             self._rut["input"].setFocus()
             return

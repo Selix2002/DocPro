@@ -1,6 +1,49 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QMainWindow, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QGraphicsScene, QGraphicsView, QMainWindow, QWidget
+
+_WINDOW_TYPES = (Qt.WindowType.Window, Qt.WindowType.Dialog, Qt.WindowType.Sheet)
+
+
+def _host_window(widget: QWidget | None) -> QWidget | None:
+    """Ventana real que muestra ``widget`` cuando está dentro de un
+    ``ZoomableView`` (None si no está embebido en una escena)."""
+    while widget is not None:
+        proxy = widget.graphicsProxyWidget()
+        if proxy is not None and proxy.scene() is not None and proxy.scene().views():
+            return proxy.scene().views()[0].window()
+        widget = widget.parentWidget()
+    return None
+
+
+class _DialogHoist(QObject):
+    """Un diálogo cuyo padre está dentro de la escena con zoom sería embebido
+    por Qt en la escena (se ve como un rectángulo negro con barra propia). Al
+    nacer se re-parenta a la ventana real, con lo que se abre como ventana
+    normal, modal y centrada sobre la app."""
+
+    def eventFilter(self, obj, event):  # noqa: N802 (API de Qt)
+        if event.type() == QEvent.Type.ChildAdded and isinstance(obj, QWidget):
+            child = event.child()
+            if (isinstance(child, QWidget) and child.isWindow()
+                    and child.windowType() in _WINDOW_TYPES):
+                host = _host_window(obj)
+                if host is not None and host is not obj:
+                    child.setParent(host, child.windowFlags() | Qt.WindowType.BypassGraphicsProxyWidget)
+                    return True  # ya no es hijo de ``obj``
+        return False
+
+
+_hoist: _DialogHoist | None = None
+
+
+def install_dialog_hoist() -> None:
+    global _hoist
+    app = QApplication.instance()
+    if app is None or _hoist is not None:
+        return
+    _hoist = _DialogHoist(app)
+    app.installEventFilter(_hoist)
 
 
 class ZoomableView(QGraphicsView):

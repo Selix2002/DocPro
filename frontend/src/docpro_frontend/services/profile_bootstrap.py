@@ -51,8 +51,11 @@ def bootstrap_profiles() -> None:
     log.info("Active profile: %s (%s)", entry["name"], slug)
 
 
-def run_migrations(db_path: Path | None = None) -> None:
-    """Apply pending Alembic migrations against `db_path` (defaults to active profile)."""
+def run_migrations(db_path: Path | None = None, configure_logger: bool = True) -> None:
+    """Apply pending Alembic migrations against `db_path` (defaults to active profile).
+
+    ``configure_logger=False`` deja intacta la configuración de logging de la app
+    (migraciones en caliente, p. ej. al restaurar un backup)."""
     from alembic import command as alembic_command
     from alembic.config import Config
     from docpro_backend.db.engine import get_db_path
@@ -71,6 +74,7 @@ def run_migrations(db_path: Path | None = None) -> None:
     cfg = Config(str(ini_path))
     cfg.set_main_option("script_location", script_loc)
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{target}")
+    cfg.attributes["configure_logger"] = configure_logger
     alembic_command.upgrade(cfg, "head")
 
 

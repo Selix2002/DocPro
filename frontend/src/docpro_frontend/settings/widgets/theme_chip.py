@@ -73,6 +73,7 @@ class ThemeChip(QFrame):
         container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         if key == "system":
+            container.setProperty("themeFixed", True)  # muestra fija del tema
             container.setStyleSheet(S.theme_preview_system())
             return container
 
@@ -86,10 +87,12 @@ class ThemeChip(QFrame):
         bar = QWidget()
         bar.setFixedHeight(14)
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar.setProperty("themeFixed", True)
         bar.setStyleSheet(S.theme_preview_bar(dark))
 
         body = QWidget()
         body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        body.setProperty("themeFixed", True)
         body.setStyleSheet(S.theme_preview_body(dark))
 
         inner.addWidget(bar)

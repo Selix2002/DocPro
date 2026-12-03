@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Index
+from sqlalchemy import ForeignKey, Index, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..base import Base
@@ -14,7 +14,7 @@ class Quote(Base):
     )
     issue_date: Mapped[str]
     observations: Mapped[str | None]
-    observations_json: Mapped[str | None]
+    observations_json: Mapped[str | None] = mapped_column(Text)
     show_iva: Mapped[bool] = mapped_column(server_default="1")
     neto: Mapped[float] = mapped_column(server_default="0")
     iva: Mapped[float] = mapped_column(server_default="0")

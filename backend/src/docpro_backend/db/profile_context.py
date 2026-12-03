@@ -15,8 +15,13 @@ from .profile_registry import ProfileRegistry
 
 
 def default_root_dir() -> Path:
-    """Root directory that holds profiles.json and profiles/<slug>/ folders."""
-    if getattr(sys, "frozen", False):
+    """Root directory that holds profiles.json and profiles/<slug>/ folders.
+
+    ``DOCPRO_DATA_DIR`` overrides it (tests and isolated launches)."""
+    override = os.environ.get("DOCPRO_DATA_DIR")
+    if override:
+        base = Path(override)
+    elif getattr(sys, "frozen", False):
         base = Path(os.environ["APPDATA"]) / "DocPro"
     else:
         base = Path(__file__).resolve().parents[4] / ".docpro"

@@ -7,8 +7,10 @@ config = context.config
 
 try:
     from logging.config import fileConfig
-    if config.config_file_name is not None:
-        fileConfig(config.config_file_name)
+    # La app también migra en caliente (al restaurar un backup): no apagar
+    # sus loggers ni pisar su configuración si la pide así.
+    if config.config_file_name is not None and config.attributes.get("configure_logger", True):
+        fileConfig(config.config_file_name, disable_existing_loggers=False)
 except (ImportError, Exception):
     pass
 

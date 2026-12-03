@@ -9,7 +9,14 @@ dependencies = []
 [dependency-groups]
 dev = [
     "hupper>=1.12.1",
+    "hypothesis>=6.170.27",
     "pyinstaller>=6.11",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-mock>=3.17.0",
+    "pytest-qt>=4.5.0",
+    "pytest-timeout>=2.4.0",
+    "time-machine>=3.6.0",
 ]
 
 [tool.uv.workspace]
@@ -17,3 +24,26 @@ members = [
     "backend",
     "frontend",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+xfail_strict = true
+timeout = 60
+markers = [
+    "ui: tests de interfaz con pytest-qt",
+    "e2e: flujos completos",
+    "slow: tests lentos",
+    "weasyprint: requieren WeasyPrint real (Pango)",
+]
+
+[tool.coverage.run]
+source = ["docpro_backend", "docpro_frontend"]
+branch = true
+omit = ["*/alembic/versions/*"]
+
+[tool.coverage.report]
+# Piso de seguridad: hoy el total es 91 % en Linux.
+fail_under = 88
+skip_empty = true
+show_missing = true

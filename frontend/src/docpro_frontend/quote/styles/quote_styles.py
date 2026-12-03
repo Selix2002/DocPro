@@ -394,6 +394,16 @@ def rut_badge_found() -> str:
     )
 
 
+def rut_hint_warn() -> str:
+    t = _t()
+    return f"font-size: 12px; color: {t['amber_dark']}; background: transparent;"
+
+
+def rut_hint_error() -> str:
+    t = _t()
+    return f"font-size: 12px; color: {t['red']}; background: transparent;"
+
+
 def rut_badge_new() -> str:
     t = _t()
     return (
@@ -469,6 +479,16 @@ QLineEdit:focus {{
     background: {t['surface']};
 }}
 QLineEdit:disabled {{ color: {t['placeholder']}; }}
+"""
+
+
+def item_cell_invalid() -> str:
+    """Se añade a ``item_cell_input()`` cuando la celda no es un número válido."""
+    t = _t()
+    return f"""
+QLineEdit, QLineEdit:hover, QLineEdit:focus {{
+    border-color: {t['red']};
+}}
 """
 
 

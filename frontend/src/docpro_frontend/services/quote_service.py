@@ -11,6 +11,8 @@ from docpro_frontend.mail.views.email_composer_dialog import EmailComposerDialog
 from docpro_frontend.quote.views.quote_widget import QuoteWidget
 from docpro_frontend.services.gmail_service import GmailService
 from docpro_frontend.services.worker import Worker
+from docpro_frontend.services.versions_service import load_versions, restore_version
+from docpro_frontend.widgets.versions_panel import VersionsPanel
 
 
 class QuoteService(QObject):
@@ -40,10 +42,19 @@ class QuoteService(QObject):
         self._status:            str        = "Borrador"
         self._pending_back:      bool       = False
         self._pending_finalize:  bool       = False
+        # Guardado en curso: un segundo autosave espera a que termine el
+        # primero (si no, se crean dos documentos o dos clientes).
+        self._saving:            bool       = False
+        self._save_again:        bool       = False
+        # Cambia al abrir otro documento: descarta resultados de guardados viejos.
+        self._session_gen:       int        = 0
         self._loading:           bool       = False
         self._doc_number:        str        = ""
         self._preview_locked:    bool       = False
         self._preview_slot:      int        = 0
+        # Hubo autosaves en esta sesión de edición: al salir se crea una versión.
+        self._session_dirty:     bool       = False
+        self._versions_panel = None  # VersionsPanel, creado al abrir 🕓
 
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
@@ -71,13 +82,35 @@ class QuoteService(QObject):
             phone=client.phone,
         )
 
+    def end_session(self, sync: bool = False) -> None:
+        """Termina la sesión de edición: si hubo cambios guardados, crea una
+        versión del documento (solo si su contenido difiere de la última).
+        Se llama al volver, al abrir otro documento y al cerrar la app."""
+        doc_id, dirty = self._doc_id, self._session_dirty
+        self._session_dirty = False
+        if doc_id is None or not dirty:
+            return
+        if sync:
+            try:
+                _save_exit_version(doc_id)
+            except Exception as exc:  # cerrar la app no debe fallar por esto
+                print(f"[quote] exit version error: {exc}")
+            return
+        worker = Worker(lambda: _save_exit_version(doc_id))
+        worker.signals.error.connect(lambda msg: print(f"[quote] exit version error: {msg}"))
+        QThreadPool.globalInstance().start(worker)
+
     def open_new(self) -> None:
+        self.end_session()
         self._autosave_timer.stop()
         self._doc_id            = None
         self._current_client_id = None
         self._status            = "Borrador"
         self._pending_back      = False
         self._pending_finalize  = False
+        self._saving            = False
+        self._save_again        = False
+        self._session_gen      += 1
         self._doc_number        = ""
         self._preview_locked    = False
         self._preview_slot      = 0
@@ -88,6 +121,7 @@ class QuoteService(QObject):
         self._header.set_autosave_state("idle")
         self._header.set_number_editable(False)
         self._header.set_duplicate_enabled(False)
+        self._header.set_versions_enabled(False)
         self._preview.clear()
 
         worker = Worker(_preview_next_number)
@@ -96,12 +130,16 @@ class QuoteService(QObject):
         QThreadPool.globalInstance().start(worker)
 
     def open_existing(self, doc_id: int) -> None:
+        self.end_session()
         self._autosave_timer.stop()
         self._doc_id            = doc_id
         self._current_client_id = None
         self._status            = "Borrador"
         self._pending_back      = False
         self._pending_finalize  = False
+        self._saving            = False
+        self._save_again        = False
+        self._session_gen      += 1
         self._loading           = True
         self._doc_number        = ""
         self._preview_locked    = False
@@ -115,6 +153,60 @@ class QuoteService(QObject):
         worker.signals.result.connect(self._on_loaded)
         worker.signals.error.connect(self._on_load_error)
         QThreadPool.globalInstance().start(worker)
+
+    # ── Versiones (🕓) ────────────────────────────────────────────────────────
+
+    def _on_versions_requested(self) -> None:
+        if self._doc_id is None:
+            return
+        doc_id = self._doc_id
+        worker = Worker(lambda: load_versions(doc_id))
+        worker.signals.result.connect(self._show_versions)
+        worker.signals.error.connect(
+            lambda msg: QMessageBox.critical(self._widget, "Historial de versiones", msg[:200]))
+        QThreadPool.globalInstance().start(worker)
+
+    def _show_versions(self, rows) -> None:
+        if self._versions_panel is None:
+            self._versions_panel = VersionsPanel(self._widget)
+            self._versions_panel.restore_requested.connect(self._on_restore_version)
+        self._versions_panel.set_data(self._doc_number, self._status, rows)
+        self._versions_panel.show()
+        self._versions_panel.raise_()
+
+    def _on_restore_version(self, version_num: int) -> None:
+        if self._doc_id is None or self._status != "Borrador":
+            return
+        dlg = QMessageBox(self._versions_panel or self._widget)
+        dlg.setWindowTitle("Restaurar versión")
+        dlg.setText(f"¿Restaurar la versión v{version_num}?")
+        dlg.setInformativeText("El contenido actual de la cotización se reemplaza por el de esa versión. "
+                               "Si había cambios, el contenido actual queda guardado como versión al salir.")
+        dlg.setIcon(QMessageBox.Icon.Question)
+        dlg.setStyleSheet(_DIALOG_STYLE)
+        ok = dlg.addButton("Restaurar", QMessageBox.ButtonRole.AcceptRole)
+        dlg.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        dlg.setDefaultButton(ok)
+        dlg.exec()
+        if dlg.clickedButton() is not ok:
+            return
+        self._autosave_timer.stop()
+        doc_id = self._doc_id
+        worker = Worker(lambda: restore_version(doc_id, version_num))
+        worker.signals.result.connect(self._on_version_restored)
+        worker.signals.error.connect(
+            lambda msg: QMessageBox.critical(self._widget, "Error al restaurar", msg[:200]))
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_version_restored(self, _version_num: int) -> None:
+        if self._versions_panel is not None:
+            self._versions_panel.close()
+        doc_id = self._doc_id
+        # Recargar sin cerrar la sesión: la restauración es un cambio de esta
+        # sesión y se versiona al salir (si difiere de la última versión).
+        self._session_dirty = False
+        self.open_existing(doc_id)
+        self._session_dirty = True
 
     # ── Signal wiring ─────────────────────────────────────────────────────────
 
@@ -130,6 +222,7 @@ class QuoteService(QObject):
         self._header.reject_requested.connect(self._on_reject)
         self._header.number_change_requested.connect(self._on_number_change_requested)
         self._header.duplicate_requested.connect(self._on_duplicate)
+        self._header.versions_requested.connect(self._on_versions_requested)
         self._ctrl_s = QShortcut(QKeySequence.StandardKey.Save, self._widget)
         self._ctrl_s.activated.connect(self._on_ctrl_s)
 
@@ -137,7 +230,10 @@ class QuoteService(QObject):
 
     def _can_save(self) -> bool:
         data = self._form.get_client_data()
-        return bool(data.get("rut") and data.get("name"))
+        if not (data.get("rut") and data.get("name")):
+            return False
+        # Un RUT con DV inválido solo se acepta si es de un cliente ya existente.
+        return self._current_client_id is not None or self._form.client_section.rut_is_valid()
 
     def _on_field_changed(self) -> None:
         if self._loading:
@@ -152,27 +248,33 @@ class QuoteService(QObject):
     def _do_autosave(self) -> None:
         if not self._can_save():
             return
+        if self._saving:
+            self._save_again = True
+            return
         data        = self._form.get_data()
         client_data = self._form.get_client_data()
         doc_id      = self._doc_id
         client_id   = self._current_client_id
+        gen         = self._session_gen
 
         if client_id is None and doc_id is None:
             # Nuevo cliente, nueva cotización: crear ambos
             worker = Worker(lambda: _create_client_and_quote(client_data, data))
-            worker.signals.result.connect(self._on_client_and_quote_created)
+            worker.signals.result.connect(self._guarded(gen, self._on_client_and_quote_created))
         elif client_id is None and doc_id is not None:
             # Cliente cambiado en cotización existente: crear/encontrar cliente y actualizar doc
             worker = Worker(lambda: _reassign_client_and_update_quote(client_data, data, doc_id))
-            worker.signals.result.connect(self._on_client_and_quote_created)
+            worker.signals.result.connect(self._guarded(gen, self._on_client_and_quote_created))
         else:
             # Cliente conocido: actualizar datos de cliente y crear/actualizar cotización
             worker = Worker(lambda: _save_with_client(client_id, client_data, data, doc_id))
-            worker.signals.result.connect(
-                self._on_created if doc_id is None else self._on_autosaved
-            )
+            worker.signals.result.connect(self._guarded(
+                gen, self._on_created if doc_id is None else self._on_autosaved
+            ))
 
-        worker.signals.error.connect(self._on_autosave_error)
+        worker.signals.error.connect(self._guarded(gen, self._on_autosave_error))
+        self._saving = True
+        self._save_again = False
         QThreadPool.globalInstance().start(worker)
 
     def _on_preview_loaded(self, number: str) -> None:
@@ -181,6 +283,7 @@ class QuoteService(QObject):
             self._header.set_document_number(number)
 
     def _on_created(self, rm) -> None:
+        self._session_dirty = True
         self._doc_id     = rm.document_id
         self._doc_number = rm.number
         self._form.set_number(rm.number)
@@ -189,15 +292,11 @@ class QuoteService(QObject):
         self._header.set_autosave_state("saved")
         self._header.set_number_editable(True)
         self._header.set_duplicate_enabled(True)
-        if self._pending_back:
-            self._do_navigate_back()
-        elif self._pending_finalize:
-            self._pending_finalize = False
-            self._execute_finalize()
-        elif not self._preview_locked:
-            self._trigger_preview_render(self._doc_id)
+        self._header.set_versions_enabled(True)
+        self._finish_save()
 
     def _on_client_and_quote_created(self, result: dict) -> None:
+        self._session_dirty = True
         self._current_client_id = result["client_id"]
         self._doc_id            = result["doc_id"]
         self._doc_number        = result["number"]
@@ -207,6 +306,32 @@ class QuoteService(QObject):
         self._header.set_autosave_state("saved")
         self._header.set_number_editable(True)
         self._header.set_duplicate_enabled(True)
+        self._header.set_versions_enabled(True)
+        self._finish_save()
+
+    def _on_autosaved(self, _) -> None:
+        self._session_dirty = True
+        self._header.set_autosave_state("saved")
+        self._finish_save()
+
+    def _guarded(self, gen: int, handler):
+        """Envuelve un callback de guardado: se ignora si mientras tanto se abrió
+        otro documento (el guardado igual quedó en la BD)."""
+        def call(value):
+            if gen == self._session_gen:
+                handler(value)
+        return call
+
+    def _finish_save(self) -> None:
+        """Tras un guardado exitoso: si hubo cambios durante el guardado, se
+        guarda otra vez (y lo pendiente espera a ese guardado); si no, se vuelve,
+        se finaliza o se refresca la vista previa."""
+        self._saving = False
+        if self._save_again:
+            self._save_again = False
+            self._do_autosave()
+            if self._saving:
+                return
         if self._pending_back:
             self._do_navigate_back()
         elif self._pending_finalize:
@@ -215,15 +340,13 @@ class QuoteService(QObject):
         elif not self._preview_locked:
             self._trigger_preview_render(self._doc_id)
 
-    def _on_autosaved(self, _) -> None:
-        self._header.set_autosave_state("saved")
-        if self._pending_back:
-            self._do_navigate_back()
-            return
-        if not self._preview_locked:
-            self._trigger_preview_render(self._doc_id)
-
     def _on_autosave_error(self, msg: str) -> None:
+        # Un guardado fallido cancela lo que esperaba por él: ni volver ni
+        # finalizar (un autosave exitoso posterior no debe navegar por sorpresa).
+        self._saving = False
+        self._save_again = False
+        self._pending_back = False
+        self._pending_finalize = False
         self._header.set_autosave_state("error")
         print(f"[quote] autosave error: {msg}")
 
@@ -235,11 +358,13 @@ class QuoteService(QObject):
         self._doc_number        = rm.number
         self._form.set_data(rm)
         self._form.set_number(rm.number)
+        self._form.lock_number()  # documento guardado: el número solo cambia con ✎
         self._header.set_document_number(rm.number)
         self._header.set_status(rm.status)
         self._header.set_autosave_state("saved")
         self._header.set_number_editable(rm.status == "Borrador")
         self._header.set_duplicate_enabled(True)
+        self._header.set_versions_enabled(True)
         self._form.set_readonly(rm.status != "Borrador")
         self._loading = False
         self._trigger_preview_render(self._doc_id)
@@ -331,13 +456,17 @@ class QuoteService(QObject):
         if dlg.clickedButton() is not confirm:
             return
 
+        # Cambios sin guardar (timer activo) o un guardado en curso: guardar
+        # primero y finalizar al terminar; si no, se finalizaría sin ellos.
+        unsaved = self._autosave_timer.isActive()
         self._autosave_timer.stop()
 
-        if self._doc_id is None:
-            # Quote not yet saved — save first, then finalize
+        if self._doc_id is None or unsaved or self._saving:
             self._pending_finalize = True
             self._do_autosave()
-            return
+            if self._saving or self._doc_id is None:
+                return
+            self._pending_finalize = False
 
         self._execute_finalize()
 
@@ -377,7 +506,9 @@ class QuoteService(QObject):
         doc_id = self._doc_id
         worker = Worker(lambda: _approve_quote(doc_id))
         worker.signals.result.connect(self._on_resolved)
-        worker.signals.error.connect(lambda msg: print(f"[quote] approve error: {msg}"))
+        worker.signals.error.connect(
+            lambda msg: QMessageBox.critical(self._widget, "Error al aprobar", msg[:200])
+        )
         QThreadPool.globalInstance().start(worker)
 
     def _on_reject(self) -> None:
@@ -398,7 +529,9 @@ class QuoteService(QObject):
         doc_id = self._doc_id
         worker = Worker(lambda: _reject_quote(doc_id))
         worker.signals.result.connect(self._on_resolved)
-        worker.signals.error.connect(lambda msg: print(f"[quote] reject error: {msg}"))
+        worker.signals.error.connect(
+            lambda msg: QMessageBox.critical(self._widget, "Error al rechazar", msg[:200])
+        )
         QThreadPool.globalInstance().start(worker)
 
     def _on_resolved(self, rm) -> None:
@@ -464,6 +597,10 @@ class QuoteService(QObject):
                 self._pending_back = True
                 self._do_autosave()
                 return
+        if self._saving:
+            # Hay un guardado en curso: volver cuando termine.
+            self._pending_back = True
+            return
         if self._doc_id is None and self._can_save():
             # Form has data but nothing was saved yet — warn the user
             dlg = QMessageBox(self._widget)
@@ -482,6 +619,9 @@ class QuoteService(QObject):
 
     def _do_navigate_back(self) -> None:
         self._pending_back = False
+        if self._versions_panel is not None:
+            self._versions_panel.close()
+        self.end_session()
         self.navigation_back.emit()
 
     # ── Preview render (Ctrl+S) ───────────────────────────────────────────────
@@ -822,6 +962,12 @@ def _save_with_client(client_id: int, client_data: dict, form_data: dict, doc_id
             email=client_data.get("email"),
             phone=client_data.get("phone"),
         )
+        if doc_id is not None:
+            from docpro_backend.schema.documents.documents import Document
+            doc = session.get(Document, doc_id)
+            if doc is not None and doc.client_id != client_id:
+                doc.client_id = client_id  # RUT cambiado a otro cliente existente
+                session.flush()
         inp = QuoteInput(
             client_id=client_id,
             number=form_data.get("number", ""),
@@ -1112,15 +1258,18 @@ def _send_email_via_gmail(
             "No hay credenciales válidas de Gmail. "
             "Reconecta la cuenta en Configuración → Gmail."
         )
-    gmail_svc.send(
-        creds, recipient, subject, body, pdf_path,
-        extra_attachments or [], pdf_name,
-    )
-
+    # Primero se registra el envío (sin confirmar), luego sale el correo y al
+    # final se confirma: si la BD falla, el correo no sale; si el envío falla,
+    # no queda registro ni cambio de estado.
     session = SessionLocal()
     try:
         SendLogRepository(session).log_send(doc_id, recipient, subject)
         DocumentRepository(session).update_status(doc_id, "Enviado")
+        session.flush()
+        gmail_svc.send(
+            creds, recipient, subject, body, pdf_path,
+            extra_attachments or [], pdf_name,
+        )
         session.commit()
     except Exception:
         session.rollback()
@@ -1176,10 +1325,12 @@ def _check_number_exists(number: str, exclude_doc_id: int) -> bool:
 def _update_document_number(doc_id: int, number: str) -> None:
     from docpro_backend.db.session import SessionLocal
     from docpro_backend.schema import Document
+    from docpro_backend.services.number_service import sync_counter
     session = SessionLocal()
     try:
         doc = session.get(Document, doc_id)
         doc.number = number
+        sync_counter(session, "quote", number)
         session.commit()
     except Exception:
         session.rollback()
@@ -1200,3 +1351,18 @@ QPushButton:hover    { background: #E5E7EB; }
 QPushButton:default  { background: #B45309; color: #FFFFFF; border-color: #B45309; }
 QPushButton:default:hover { background: #92400E; }
 """
+
+
+def _save_exit_version(doc_id: int) -> bool:
+    from docpro_backend.db.session import SessionLocal
+    from docpro_backend.services.quote_service import save_exit_version
+    session = SessionLocal()
+    try:
+        created = save_exit_version(session, doc_id)
+        session.commit()
+        return created
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()

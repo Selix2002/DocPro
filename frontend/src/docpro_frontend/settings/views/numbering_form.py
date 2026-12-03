@@ -39,6 +39,13 @@ class NumberingForm(QWidget):
         quote_number: int,
         report_prefix: str,
         report_number: int,
+        quote_max: int = 0,
+        report_max: int = 0,
     ) -> None:
-        self._quotes.set_values(quote_prefix, quote_number)
-        self._reports.set_values(report_prefix, report_number)
+        """``*_number`` es el próximo número; ``*_max`` el mayor existente (para el aviso)."""
+        self._quotes.set_values(quote_prefix, quote_number, quote_max)
+        self._reports.set_values(report_prefix, report_number, report_max)
+
+    def initial_numbers(self) -> dict:
+        """Próximos números tal como se cargaron (para saber si el usuario los cambió)."""
+        return {"quote": self._quotes.initial_number(), "report": self._reports.initial_number()}

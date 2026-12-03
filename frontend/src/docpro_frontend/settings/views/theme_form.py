@@ -240,6 +240,7 @@ class ThemeForm(QWidget):
 
     def _apply_color(self, btn: QPushButton, hex_color: str) -> None:
         btn.setProperty("color", hex_color)
+        btn.setProperty("themeFixed", True)  # el fondo ES el color elegido
         btn.setText(hex_color.upper())
         text_color = _readable_text_color(hex_color)
         btn.setStyleSheet(

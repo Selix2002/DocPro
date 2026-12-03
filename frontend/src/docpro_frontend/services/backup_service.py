@@ -1,4 +1,5 @@
 import shutil
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -33,10 +34,23 @@ class BackupService:
         shutil.copy2(db_path, dest)
         return datetime.now().isoformat()
 
-    def restore(self, db_path: Path, parent: QWidget | None = None) -> bool:
+    @staticmethod
+    def safety_copy_path(db_path: Path) -> Path:
+        """Copia de la BD anterior a la última restauración (para deshacerla si
+        el backup no se puede migrar)."""
+        return Path(db_path).with_name(Path(db_path).name + ".pre-restore")
+
+    def restore(
+        self,
+        db_path: Path,
+        parent: QWidget | None = None,
+        before_replace: Callable[[], None] | None = None,
+    ) -> bool:
         """
         Opens an open dialog, asks for confirmation, and overwrites db_path.
-        Returns True if the restore was performed (caller must reload).
+        ``before_replace`` runs right before the copy (close DB connections).
+        The previous DB is kept at ``safety_copy_path(db_path)``.
+        Returns True if the restore was performed (caller must migrate and reload).
         """
         src, _ = QFileDialog.getOpenFileName(
             parent,
@@ -66,5 +80,17 @@ class BackupService:
         if reply != QMessageBox.StandardButton.Yes:
             return False
 
+        if before_replace is not None:
+            before_replace()
+        if Path(db_path).exists():
+            shutil.copy2(db_path, self.safety_copy_path(db_path))
         shutil.copy2(src, db_path)
+        return True
+
+    def undo_restore(self, db_path: Path) -> bool:
+        """Vuelve a la BD previa a la última restauración, si hay copia."""
+        safety = self.safety_copy_path(db_path)
+        if not safety.exists():
+            return False
+        shutil.copy2(safety, db_path)
         return True

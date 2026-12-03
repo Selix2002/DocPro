@@ -33,7 +33,7 @@ class ClientsService(QObject):
 def _fetch_clients(params: dict) -> dict:
     from datetime import date
 
-    from sqlalchemy import func, or_
+    from sqlalchemy import func
 
     from docpro_backend.db.session import SessionLocal
     from docpro_backend.schema import Client, Document
@@ -83,14 +83,7 @@ def _fetch_clients(params: dict) -> dict:
         # ── Pagination count ───────────────────────────────────────────────
         count_q = session.query(func.count(Client.id))
         if search:
-            like = f"%{search}%"
-            count_q = count_q.filter(
-                or_(
-                    Client.name.ilike(like),
-                    Client.rut.ilike(like),
-                    Client.email.ilike(like),
-                )
-            )
+            count_q = count_q.filter(_search_filter(search))
         total_count = count_q.scalar() or 0
         total_pages = max(1, (total_count + page_size - 1) // page_size)
         page = min(page, total_pages - 1)
@@ -98,14 +91,7 @@ def _fetch_clients(params: dict) -> dict:
         # ── Paginated rows ─────────────────────────────────────────────────
         base_q = session.query(Client)
         if search:
-            like = f"%{search}%"
-            base_q = base_q.filter(
-                or_(
-                    Client.name.ilike(like),
-                    Client.rut.ilike(like),
-                    Client.email.ilike(like),
-                )
-            )
+            base_q = base_q.filter(_search_filter(search))
 
         rows = (
             base_q
@@ -146,6 +132,30 @@ _MONTH_ES = {
     5: "May", 6: "Jun", 7: "Jul", 8: "Ago",
     9: "Sep", 10: "Oct", 11: "Nov", 12: "Dic",
 }
+
+
+def _search_filter(search: str):
+    """Nombre, RUT o email contienen ``search``. El RUT también se encuentra escrito
+    en otro formato ("12345678-5", "123456785" o solo el cuerpo "12345678")."""
+    from sqlalchemy import func, or_
+
+    from docpro_backend.schema import Client
+    from docpro_backend.services.rut import compact_rut
+
+    from docpro_backend.db.engine import fold_text
+
+    like = f"%{search}%"
+    folded = f"%{fold_text(search)}%"  # sin mayúsculas ni tildes, también "Ñ"
+    conditions = [
+        func.docpro_fold(Client.name).like(folded),
+        Client.rut.ilike(like),
+        func.docpro_fold(Client.email).like(folded),
+    ]
+    compact = compact_rut(search)
+    if any(c.isdigit() for c in compact):
+        stored = func.replace(func.replace(func.upper(Client.rut), ".", ""), "-", "")
+        conditions.append(stored.like(f"%{compact}%"))
+    return or_(*conditions)
 
 
 def _created_at_label(dt_str: str) -> str:

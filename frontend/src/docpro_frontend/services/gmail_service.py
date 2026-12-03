@@ -151,10 +151,9 @@ class GmailService:
                 part = MIMEBase(main, sub)
                 part.set_payload(f.read())
             encoders.encode_base64(part)
-            part.add_header(
-                "Content-Disposition",
-                f'attachment; filename="{filename}"',
-            )
+            # Parámetro aparte: con tildes o ñ se codifica en RFC 2231
+            # (filename*=utf-8''…); armado a mano, el adjunto llegaba sin nombre.
+            part.add_header("Content-Disposition", "attachment", filename=filename)
             msg.attach(part)
 
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()

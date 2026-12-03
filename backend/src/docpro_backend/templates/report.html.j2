@@ -341,7 +341,7 @@
       <div>
         <div class="client-row">
           <span class="client-label">FECHA EMISIÓN:</span>
-          <span class="client-val">{{ report.created_at | date_cl }}</span>
+          <span class="client-val">{{ (report.issue_date or report.created_at) | date_cl }}</span>
         </div>
         {% if report.client_email %}
         <div class="client-row" style="margin-top:24px">

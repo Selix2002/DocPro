@@ -12,6 +12,9 @@ class Report(Base):
     document_id: Mapped[int] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
     )
+    # Fecha de emisión elegida en el editor (YYYY-MM-DD). NULL solo en filas
+    # anteriores a e6f7a8b9c0d1 sin migrar: se usa la fecha de created_at.
+    issue_date: Mapped[str | None]
 
     document: Mapped[Document] = relationship("Document", back_populates="report")
     sections: Mapped[list[ReportSection]] = relationship(

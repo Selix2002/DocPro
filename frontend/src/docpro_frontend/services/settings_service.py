@@ -1,12 +1,15 @@
+import logging
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QThreadPool
+from PySide6.QtWidgets import QMessageBox
 
 from docpro_backend.db.engine import dispose_engine, get_db_path
 from docpro_backend.db.session import SessionLocal
 from docpro_backend.repositories.config.company_profile import CompanyProfileRepository
 from docpro_backend.repositories.config.settings import SettingRepository
+from docpro_backend.services import number_service
 
 import docpro_frontend.theme as theme
 from docpro_frontend.services.backup_service import BackupService
@@ -47,9 +50,13 @@ class SettingsService:
         self._load_gmail()
         self._clean_snapshot = self._take_snapshot()
 
-    def save_all(self) -> None:
+    def save_all(self) -> bool:
+        """Guarda los formularios diferidos. Devuelve False (sin guardar nada) si el
+        usuario cancela el renombrado de documentos por un contador más bajo."""
         session = SessionLocal()
         try:
+            if not self._confirm_renames(session):
+                return False
             self._save_perfil(session)
             self._save_numeracion(session)
             self._save_apariencia(session)
@@ -59,6 +66,12 @@ class SettingsService:
         finally:
             session.close()
         self._clean_snapshot = self._take_snapshot()
+        return True
+
+    def discard_changes(self) -> None:
+        """Descarta lo no guardado: recarga los formularios desde la BD y vuelve a
+        aplicar el tema guardado (el chip de Apariencia lo cambia en vivo)."""
+        self.load_all()
 
     def has_unsaved_changes(self) -> bool:
         return self._take_snapshot() != self._clean_snapshot
@@ -79,12 +92,15 @@ class SettingsService:
         )
 
     def _load_numeracion(self, session) -> None:
-        repo = SettingRepository(session)
+        # Se muestra el número que realmente se asignará (primer libre ≥ contador),
+        # el mismo que el dashboard.
         self._forms.numbering_form.set_data(
-            quote_prefix=repo.get_or_none("quote_prefix") or "COT-",
-            quote_number=int(repo.get_or_none("quote_number") or 1),
-            report_prefix=repo.get_or_none("report_prefix") or "IT-",
-            report_number=int(repo.get_or_none("report_number") or 1),
+            quote_prefix=number_service.get_prefix(session, "quote"),
+            quote_number=number_service.preview_next_value(session, "quote"),
+            report_prefix=number_service.get_prefix(session, "report"),
+            report_number=number_service.preview_next_value(session, "report"),
+            quote_max=number_service.max_existing_value(session, "quote"),
+            report_max=number_service.max_existing_value(session, "report"),
         )
 
     def _load_apariencia(self, session) -> None:
@@ -167,13 +183,58 @@ class SettingsService:
         repo.set("firma.cargo",   data.get("firma_cargo")   or "")
         repo.set("firma.imagen",  data.get("firma_imagen")  or "")
 
+    def _changed_counters(self) -> dict[str, int]:
+        """Contadores que el usuario cambió respecto de lo cargado, por tipo."""
+        data = self._forms.numbering_form.get_data()
+        initial = self._forms.numbering_form.initial_numbers()
+        return {
+            t: data[f"{t}_number"]
+            for t in ("quote", "report")
+            if data[f"{t}_number"] != initial[t]
+        }
+
+    def _confirm_renames(self, session) -> bool:
+        """Si un contador nuevo deja documentos existentes por encima, pide confirmar
+        el renombrado con sufijo. Cancelar → no se guarda nada."""
+        data = self._forms.numbering_form.get_data()
+        lines = []
+        for doc_type, value in self._changed_counters().items():
+            existing = number_service.numbers_to_rename(
+                session, doc_type, value, prefix=data[f"{doc_type}_prefix"]
+            )
+            if existing:
+                label = "cotizaciones" if doc_type == "quote" else "informes"
+                lines.append(f"• {len(existing)} {label}: {existing[0]} → {existing[0]}-A …")
+        if not lines:
+            return True
+        dlg = QMessageBox(self._widget)
+        dlg.setWindowTitle("Renombrar documentos")
+        dlg.setText("El contador nuevo es menor que números ya usados.")
+        dlg.setInformativeText(
+            "Para no repetir números, los documentos existentes desde ese número se "
+            "renombrarán con sufijo (-A, -B…):\n" + "\n".join(lines)
+            + "\n\nSolo cambia el número en DocPro; los PDF ya enviados no se modifican."
+        )
+        dlg.setIcon(QMessageBox.Icon.Warning)
+        dlg.setStyleSheet(_DIALOG_STYLE)
+        confirm = dlg.addButton("Renombrar y guardar", QMessageBox.ButtonRole.AcceptRole)
+        dlg.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        dlg.setDefaultButton(confirm)
+        dlg.exec()
+        return dlg.clickedButton() is confirm
+
     def _save_numeracion(self, session) -> None:
         data = self._forms.numbering_form.get_data()
+        changed = self._changed_counters()
         repo = SettingRepository(session)
         repo.set("quote_prefix", data["quote_prefix"])
-        repo.set("quote_number", str(data["quote_number"]))
         repo.set("report_prefix", data["report_prefix"])
-        repo.set("report_number", str(data["report_number"]))
+        for doc_type in ("quote", "report"):
+            if doc_type in changed:
+                # Renombra con sufijo lo que quede ≥ al contador nuevo (ya confirmado).
+                number_service.reset_counter(session, doc_type, changed[doc_type])
+            else:
+                repo.set(f"{doc_type}_number", str(data[f"{doc_type}_number"]))
 
     def _save_apariencia(self, session) -> None:
         mode = self._forms.appearance_form.get_data()["theme"]
@@ -271,9 +332,42 @@ class SettingsService:
         self._forms.backup_form.set_last_backup(dt.strftime("%d/%m/%Y a las %H:%M"))
 
     def _on_backup_restore(self) -> None:
-        restored = self._backup_svc.restore(self._db_path, parent=self._widget)
+        db_path = self._db_path
+        # Cerrar las conexiones antes de reemplazar el archivo (en Windows no se
+        # puede sobrescribir una BD abierta) y después, para releerla.
+        restored = self._backup_svc.restore(db_path, parent=self._widget, before_replace=dispose_engine)
         if not restored:
             return
-        # Dispose connection pool so next SessionLocal() opens a fresh connection
+        dispose_engine()
+        try:
+            # Un backup de una versión anterior queda con el esquema actual.
+            from docpro_frontend.services.profile_bootstrap import run_migrations
+
+            run_migrations(db_path, configure_logger=False)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("No se pudo migrar el backup restaurado")
+            dispose_engine()
+            self._backup_svc.undo_restore(db_path)
+            QMessageBox.critical(
+                self._widget,
+                "Error al restaurar",
+                "El backup no se pudo actualizar a esta versión de DocPro; "
+                f"se mantuvo la base de datos anterior.\n{str(exc)[:200]}",
+            )
         dispose_engine()
         self.load_all()
+
+
+# QMessageBox propio: el selector global `*` de la app pisa los estilos por defecto.
+_DIALOG_STYLE = """
+QMessageBox          { background: #FFFFFF; }
+QMessageBox QLabel   { color: #111827; background: transparent; }
+QPushButton {
+    background: #F3F4F6; color: #111827;
+    border: 1px solid #D1D5DB; border-radius: 6px;
+    padding: 6px 20px; font-size: 15px;
+}
+QPushButton:hover    { background: #E5E7EB; }
+QPushButton:default  { background: #B45309; color: #FFFFFF; border-color: #B45309; }
+QPushButton:default:hover { background: #92400E; }
+"""

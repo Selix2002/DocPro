@@ -9,12 +9,17 @@ class CounterRow(QWidget):
     """
     Compact counter row: document-type label + preview + prefix input
     + number input + reset button.
+
+    ``number`` is the NEXT number to assign. When the user lowers it to or below
+    ``existing_max`` (highest existing number with this prefix), a warning tells
+    that saving will rename those documents with a suffix.
     """
 
-    def __init__(self, name: str, prefix: str, number: int, parent=None):
+    def __init__(self, name: str, prefix: str, number: int, parent=None, existing_max: int = 0):
         super().__init__(parent)
         self._initial_prefix = prefix
         self._initial_number = number
+        self._existing_max = existing_max
 
         self.setObjectName("CounterRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -28,8 +33,12 @@ class CounterRow(QWidget):
         text_col.setSpacing(2)
         self._name_lbl = QLabel(name)
         self._next_lbl = QLabel()
+        self._warn_lbl = QLabel()
+        self._warn_lbl.setWordWrap(True)
+        self._warn_lbl.hide()
         text_col.addWidget(self._name_lbl)
         text_col.addWidget(self._next_lbl)
+        text_col.addWidget(self._warn_lbl)
         layout.addLayout(text_col, 1)
 
         # Prefix tag + input
@@ -64,11 +73,16 @@ class CounterRow(QWidget):
 
     # ── Public ────────────────────────────────────────────────────────
 
-    def set_values(self, prefix: str, number: int) -> None:
+    def set_values(self, prefix: str, number: int, existing_max: int = 0) -> None:
         self._initial_prefix = prefix
         self._initial_number = number
+        self._existing_max = existing_max
         self._prefix_input.setText(prefix)
         self._num_input.setText(str(number))
+        self._update_preview()
+
+    def initial_number(self) -> int:
+        return self._initial_number
 
     def get_prefix(self) -> str:
         return self._prefix_input.text()
@@ -88,6 +102,17 @@ class CounterRow(QWidget):
         except ValueError:
             num = 0
         self._next_lbl.setText(f"Próxima: {prefix}{num:04d}")
+        renames = (
+            num != self._initial_number
+            and prefix == self._initial_prefix
+            and 0 < num <= self._existing_max
+        )
+        if renames:
+            self._warn_lbl.setText(
+                f"Al guardar, los documentos desde {prefix}{num:04d} en adelante "
+                f"se renombrarán con sufijo (-A, -B…)."
+            )
+        self._warn_lbl.setVisible(renames)
 
     def _reset(self) -> None:
         self._prefix_input.setText(self._initial_prefix)
@@ -97,6 +122,7 @@ class CounterRow(QWidget):
         self.setStyleSheet(S.counter_row_bg())
         self._name_lbl.setStyleSheet(S.counter_label_name())
         self._next_lbl.setStyleSheet(S.counter_label_next())
+        self._warn_lbl.setStyleSheet(S.counter_label_warn())
         self._prefix_input.setStyleSheet(S.counter_input())
         self._num_input.setStyleSheet(S.counter_input())
         self._reset_btn.setStyleSheet(S.counter_reset_btn())

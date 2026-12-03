@@ -39,6 +39,7 @@ def _fetch_history(params: dict) -> dict:
 
     from sqlalchemy import func, or_
 
+    from docpro_backend.db.engine import fold_text
     from docpro_backend.db.session import SessionLocal
     from docpro_backend.schema import Client, Document
 
@@ -72,6 +73,8 @@ def _fetch_history(params: dict) -> dict:
         )
 
         # ── Filtered paginated list ───────────────────────────────────────
+        fts_ids = _fts_ids(session, search) if search else []
+
         def _apply(q):
             q = q.join(Client, Client.id == Document.client_id)
             if type_filter:
@@ -80,9 +83,13 @@ def _fetch_history(params: dict) -> dict:
                 q = q.filter(Document.status == status_filter)
             if search:
                 like = f"%{search}%"
-                q = q.filter(
-                    or_(Document.number.ilike(like), Client.name.ilike(like))
-                )
+                conditions = [
+                    Document.number.ilike(like),
+                    func.docpro_fold(Client.name).like(f"%{fold_text(search)}%"),
+                ]
+                if fts_ids:  # RUT y contenido (observaciones, secciones)
+                    conditions.append(Document.id.in_(fts_ids))
+                q = q.filter(or_(*conditions))
             return q
 
         total_count = (
@@ -127,14 +134,41 @@ def _fetch_history(params: dict) -> dict:
         session.close()
 
 
+def _fts_ids(session, search: str) -> list[int]:
+    """ids de documentos que el índice FTS encuentra para ``search`` (número,
+    cliente, RUT, observaciones y texto de secciones)."""
+    import logging
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import DatabaseError
+
+    from docpro_frontend.services.search_service import _sanitize
+
+    query = _sanitize(search)
+    if not query:
+        return []
+    try:
+        rows = session.execute(
+            text("SELECT rowid FROM fts_documents WHERE fts_documents MATCH :q"), {"q": query}
+        ).fetchall()
+    except DatabaseError:
+        logging.getLogger(__name__).exception("Búsqueda FTS del historial falló")
+        return []
+    return [r[0] for r in rows]
+
+
 def _rel_time(dt_str: str) -> str:
-    from datetime import datetime
+    """Tiempo relativo. ``…Z`` es UTC (escrituras nuevas); sin ``Z`` es hora local
+    (valores antiguos, que se dejaron así)."""
+    from datetime import datetime, timezone
     if not dt_str:
         return ""
     try:
         dt = datetime.strptime(dt_str[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return ""
+    if dt_str.rstrip().endswith("Z"):
+        dt = dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
     seconds = (datetime.now() - dt).total_seconds()
     if seconds < 120:
         return "hace un momento"

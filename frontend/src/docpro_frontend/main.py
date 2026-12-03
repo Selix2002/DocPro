@@ -1,8 +1,11 @@
 import logging
 import os
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 
 from docpro_backend.db.profile_context import ProfileContext
@@ -90,21 +93,48 @@ def _run_migrations() -> None:
         raise
 
 
-def main() -> None:
-    _setup_logging()
+class _CloseWatcher(QObject):
+    """Al cerrar la ventana termina las sesiones de edición abiertas (versiona)."""
 
-    if not getattr(sys, "frozen", False):
-        import hupper
-        hupper.start_reloader("docpro_frontend.main.main")
-        # parent process blocks here monitoring for file changes;
-        # worker process returns immediately and falls through below
+    def __init__(self, window: QMainWindow, on_close: Callable[[], None]) -> None:
+        super().__init__(window)
+        self._on_close = on_close
+        window.installEventFilter(self)
 
-    bootstrap_profiles()
-    _run_migrations()
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (API de Qt)
+        if event.type() == QEvent.Type.Close:
+            self._on_close()
+        return False
 
-    app = QApplication(sys.argv)
-    app.setStyleSheet(_GLOBAL_STYLE)
 
+@dataclass
+class AppWindow:
+    """Ventana principal armada por ``build_window()`` (sin mostrarla)."""
+
+    window: QMainWindow
+    stack: QStackedWidget
+    zoom: ZoomableView
+    dashboard: DashboardWidget
+    settings: SettingsWidget
+    quote_wgt: QuoteWidget
+    report_wgt: ReportWidget
+    gmail_svc: GmailService
+    settings_svc: SettingsService
+    quote_svc: QuoteService
+    report_svc: ReportService
+    back_to_dashboard: Callable[[], None]
+
+
+def build_window(gmail_svc: GmailService | None = None) -> AppWindow:
+    """Arma la ventana principal y conecta servicios y navegación.
+
+    Requiere una ``QApplication`` existente y un perfil activo
+    (``bootstrap_profiles()``). No arranca hupper, no migra, no muestra la
+    ventana ni entra al loop de eventos.
+    """
+    from docpro_frontend.zoom_view import install_dialog_hoist
+
+    install_dialog_hoist()
     window = QMainWindow()
     ctx = ProfileContext.get()
 
@@ -127,14 +157,21 @@ def main() -> None:
     stack.addWidget(quote_wgt)
     stack.addWidget(report_wgt)
     stack.setCurrentWidget(dashboard)
-    window.setCentralWidget(ZoomableView(stack))
+    zoom = ZoomableView(stack)
+    window.setCentralWidget(zoom)
 
-    gmail_svc    = GmailService()
+    gmail_svc    = gmail_svc or GmailService()
     settings_svc = SettingsService(settings)
     settings_svc.load_all()
 
     quote_svc  = QuoteService(quote_wgt, gmail_svc)
     report_svc = ReportService(report_wgt, gmail_svc)
+
+    def _end_edit_sessions() -> None:
+        quote_svc.end_session(sync=True)
+        report_svc.end_session(sync=True)
+
+    _CloseWatcher(window, _end_edit_sessions)
 
     def go_to_settings():
         settings_svc.load_all()
@@ -190,6 +227,7 @@ def main() -> None:
             dlg.exec()
             if dlg.clickedButton() is not discard:
                 return
+            settings_svc.discard_changes()  # p. ej. revierte el tema previsualizado
         go_to_dashboard()
 
     def open_existing_document(doc_id: int, doc_type: str):
@@ -206,7 +244,13 @@ def main() -> None:
 
     dashboard.settings_requested.connect(go_to_settings)
     settings.back_requested.connect(back_to_dashboard)
-    settings.save_requested.connect(go_to_dashboard)
+    def after_settings_save():
+        # SettingsService.save_all corre antes (se conectó primero); si el usuario
+        # canceló el renombrado, sigue habiendo cambios sin guardar: quedarse.
+        if not settings_svc.has_unsaved_changes():
+            go_to_dashboard()
+
+    settings.save_requested.connect(after_settings_save)
 
     dashboard.new_report_requested.connect(open_new_report)
     dashboard.create_report_requested.connect(open_new_report)
@@ -267,7 +311,39 @@ def main() -> None:
     ctx.add_listener(_refresh_profile_chip)
     _refresh_profile_chip()
 
-    window.show()
+    return AppWindow(
+        window=window,
+        stack=stack,
+        zoom=zoom,
+        dashboard=dashboard,
+        settings=settings,
+        quote_wgt=quote_wgt,
+        report_wgt=report_wgt,
+        gmail_svc=gmail_svc,
+        settings_svc=settings_svc,
+        quote_svc=quote_svc,
+        report_svc=report_svc,
+        back_to_dashboard=back_to_dashboard,
+    )
+
+
+def main() -> None:
+    _setup_logging()
+
+    if not getattr(sys, "frozen", False):
+        import hupper
+        hupper.start_reloader("docpro_frontend.main.main")
+        # parent process blocks here monitoring for file changes;
+        # worker process returns immediately and falls through below
+
+    bootstrap_profiles()
+    _run_migrations()
+
+    app = QApplication(sys.argv)
+    app.setStyleSheet(_GLOBAL_STYLE)
+
+    ui = build_window()
+    ui.window.show()
     sys.exit(app.exec())
 
 

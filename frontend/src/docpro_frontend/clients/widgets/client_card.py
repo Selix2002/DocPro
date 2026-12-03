@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout,
 )
 
+from docpro_backend.services.rut import is_valid_rut
 from docpro_frontend.clients.styles.clients_styles import (
     CLIENT_CARD, CONTEXT_MENU, DELETE_BTN, NUEVO_DOC_BTN,
 )
@@ -52,8 +53,22 @@ class ClientCard(QFrame):
         self._rut_lbl.setStyleSheet(
             "font-size: 14px; color: #9CA3AF; background: transparent;"
         )
+        # Badge para clientes antiguos cuyo RUT tiene DV inválido (se aceptan con aviso).
+        self._rut_badge = QLabel("RUT inválido")
+        self._rut_badge.setToolTip("El dígito verificador de este RUT no corresponde.")
+        self._rut_badge.setStyleSheet(
+            "font-size: 11px; font-weight: 600; color: #991B1B; background: #FEE2E2; "
+            "padding: 1px 6px; border-radius: 5px;"
+        )
+        self._rut_badge.hide()
+        rut_row = QHBoxLayout()
+        rut_row.setSpacing(6)
+        rut_row.setContentsMargins(0, 0, 0, 0)
+        rut_row.addWidget(self._rut_lbl)
+        rut_row.addWidget(self._rut_badge)
+        rut_row.addStretch()
         name_col.addWidget(self._name_lbl)
-        name_col.addWidget(self._rut_lbl)
+        name_col.addLayout(rut_row)
         top_row.addLayout(name_col, stretch=1)
 
         del_btn = QPushButton("✕")
@@ -114,6 +129,7 @@ class ClientCard(QFrame):
         self._avatar.setText(_initials(row["name"]))
         self._name_lbl.setText(row["name"])
         self._rut_lbl.setText(row["rut"])
+        self._rut_badge.setVisible(not is_valid_rut(row["rut"]))
         self._email_lbl.setText(row.get("email") or "")
         self._phone_lbl.setText(row.get("phone") or "")
         doc_count = row["doc_count"]
