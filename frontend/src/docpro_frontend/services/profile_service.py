@@ -11,6 +11,7 @@ from docpro_backend.db.engine import dispose_engine
 from docpro_backend.db.profile_context import ProfileContext
 from docpro_backend.db.profile_registry import ProfileRegistryError
 
+from docpro_frontend.services.busy import wait
 from docpro_frontend.services.profile_bootstrap import run_migrations
 
 
@@ -56,7 +57,11 @@ def create_and_activate(name: str) -> dict:
 
 
 def switch_to(slug: str) -> None:
-    """Dispose the current engine, activate `slug`, and run migrations."""
+    """Dispose the current engine, activate `slug`, and run migrations.
+
+    Activating notifies the ProfileContext listeners (they update widgets), so it
+    stays on the caller's thread; only the migrations run in another thread
+    (``busy.wait``), keeping the window responsive."""
     ctx = ProfileContext.get()
     if slug == ctx.active_slug():
         return
@@ -68,7 +73,7 @@ def switch_to(slug: str) -> None:
         raise ProfileServiceError(str(exc)) from exc
 
     try:
-        run_migrations()
+        wait(run_migrations)
     except Exception:
         log.exception("Alembic migration failed on switch to %s", slug)
         raise

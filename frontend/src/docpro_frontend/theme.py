@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import re
+from contextlib import nullcontext
 
 _LIGHT: dict[str, str] = {
     # Structure
@@ -99,6 +101,27 @@ STATUS_PALETTE: dict[str, tuple[str, str, str]] = {
 _mode: str = "light"
 _os_watch_connected = False
 
+# Fábrica opcional de context manager que envuelve el cambio de paleta en vivo
+# (re-estilizar todos los widgets lleva un momento y ocurre en el hilo de la
+# interfaz). La ventana principal la usa para mostrar el overlay de carga.
+_restyle_wrapper = None
+
+
+def set_restyle_wrapper(factory) -> None:
+    """``factory()`` devuelve un context manager; ``None`` lo quita."""
+    global _restyle_wrapper
+    _restyle_wrapper = factory
+
+
+def _restyle_context():
+    if _restyle_wrapper is None:
+        return nullcontext()
+    try:
+        return _restyle_wrapper()
+    except Exception:  # el indicador nunca debe impedir el cambio de tema
+        logging.getLogger(__name__).exception("restyle wrapper failed")
+        return nullcontext()
+
 
 def system_is_dark() -> bool:
     """Esquema de color del SO (Windows 11: claro/oscuro), vía Qt."""
@@ -130,8 +153,11 @@ def activate(mode: str) -> None:
         _watch_os_scheme()
     new = resolve(mode)
     old, current = current, new
-    _apply_app_palette(new)
-    if old is not new:
+    if old is new:
+        _apply_app_palette(new)
+        return
+    with _restyle_context():
+        _apply_app_palette(new)
         _restyle_live(old, new)
 
 

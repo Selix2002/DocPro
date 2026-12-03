@@ -10,8 +10,10 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from docpro_frontend.mail.views.email_composer_dialog import EmailComposerDialog
 from docpro_frontend.quote.views.quote_widget import QuoteWidget
 from docpro_frontend.services.gmail_service import GmailService
+from docpro_frontend.services.busy import run_busy
 from docpro_frontend.services.worker import Worker
 from docpro_frontend.services.versions_service import load_versions, restore_version
+from docpro_frontend.widgets.loading_overlay import LoadingOverlay
 from docpro_frontend.widgets.versions_panel import VersionsPanel
 
 
@@ -32,6 +34,7 @@ class QuoteService(QObject):
     def __init__(self, widget: QuoteWidget, gmail_svc: GmailService) -> None:
         super().__init__()
         self._widget    = widget
+        LoadingOverlay.for_widget(widget).set_accent("amber")
         self._header    = widget.header
         self._form      = widget.form
         self._preview   = widget.preview
@@ -149,10 +152,8 @@ class QuoteService(QObject):
         self._form.reset()
         self._preview.clear()
 
-        worker = Worker(lambda: _load_quote(doc_id))
-        worker.signals.result.connect(self._on_loaded)
-        worker.signals.error.connect(self._on_load_error)
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _load_quote(doc_id), self._on_loaded,
+                 self._on_load_error, "Abriendo la cotización…")
 
     # ── Versiones (🕓) ────────────────────────────────────────────────────────
 
@@ -192,11 +193,10 @@ class QuoteService(QObject):
             return
         self._autosave_timer.stop()
         doc_id = self._doc_id
-        worker = Worker(lambda: restore_version(doc_id, version_num))
-        worker.signals.result.connect(self._on_version_restored)
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al restaurar", msg[:200]))
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: restore_version(doc_id, version_num),
+                 self._on_version_restored,
+                 lambda msg: QMessageBox.critical(self._widget, "Error al restaurar", msg[:200]),
+                 "Restaurando la versión…")
 
     def _on_version_restored(self, _version_num: int) -> None:
         if self._versions_panel is not None:
@@ -557,12 +557,10 @@ class QuoteService(QObject):
             return
 
         doc_id = self._doc_id
-        worker = Worker(lambda: _duplicate_quote(doc_id))
-        worker.signals.result.connect(lambda rm: self.open_existing(rm.document_id))
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al duplicar", msg)
-        )
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _duplicate_quote(doc_id),
+                 lambda rm: self.open_existing(rm.document_id),
+                 lambda msg: QMessageBox.critical(self._widget, "Error al duplicar", msg),
+                 "Duplicando la cotización…")
 
     def _on_delete(self) -> None:
         if self._doc_id is None:
@@ -673,11 +671,10 @@ class QuoteService(QObject):
             return
         doc_id      = self._doc_id
         chosen_path = Path(chosen)
-        worker = Worker(lambda: _render_pdf_to_path(doc_id, chosen_path))
-        worker.signals.result.connect(lambda _: self._header.set_autosave_state("saved"))
-        worker.signals.error.connect(self._on_pdf_error)
         self._header.set_autosave_state("saving")
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _render_pdf_to_path(doc_id, chosen_path),
+                 lambda _: self._header.set_autosave_state("saved"),
+                 self._on_pdf_error, "Exportando el PDF…")
 
     def _on_pdf_error(self, msg: str) -> None:
         self._header.set_autosave_state("error")
@@ -702,14 +699,10 @@ class QuoteService(QObject):
         client_name  = client_data.get("name") or ""
         subject      = f"Cotización {self._doc_number} - {client_name}"
 
-        worker = Worker(lambda: _render_pdf_for_send(doc_id))
-        worker.signals.result.connect(
-            lambda path: self._open_composer(path, doc_id, client_email, subject)
-        )
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al generar PDF", msg)
-        )
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _render_pdf_for_send(doc_id),
+                 lambda path: self._open_composer(path, doc_id, client_email, subject),
+                 lambda msg: QMessageBox.critical(self._widget, "Error al generar PDF", msg),
+                 "Preparando el PDF…")
 
     def _open_composer(
         self, pdf_path: Path, expected_doc_id: int, recipient: str, subject: str
@@ -752,15 +745,14 @@ class QuoteService(QObject):
     ) -> None:
         self._header.set_autosave_state("saving")
         gmail_svc = self._gmail_svc
-        worker = Worker(
+        run_busy(
+            self._widget,
             lambda: _send_email_via_gmail(
                 gmail_svc, recipient, subject, body, pdf_path, doc_id,
                 extra_attachments or [], pdf_name,
-            )
+            ),
+            self._on_send_success, self._on_send_error, "Enviando el correo…",
         )
-        worker.signals.result.connect(self._on_send_success)
-        worker.signals.error.connect(self._on_send_error)
-        QThreadPool.globalInstance().start(worker)
 
     def _on_send_success(self, _) -> None:
         self._status = "Enviado"

@@ -16,6 +16,7 @@ class ClientSection(QFrame):
         client_data_changed() — user edited any non-RUT client field
     Methods:
         fill_client(...)      — auto-populate fields after lookup (fields remain editable)
+        set_client_fields(...) / mark_found() — the two halves of fill_client
         show_not_found()      — show "Nuevo" badge
         clear_client_fields() — clear non-RUT fields
         get_client_data()     — return current field values as dict
@@ -83,10 +84,24 @@ class ClientSection(QFrame):
         email: str | None,
         phone: str | None,
     ) -> None:
+        self.set_client_fields(name, address, email, phone)
+        self.mark_found()
+
+    def set_client_fields(
+        self,
+        name: str | None,
+        address: str | None,
+        email: str | None,
+        phone: str | None,
+    ) -> None:
+        """Escribe los campos (no el RUT) sin tocar el indicador Encontrado/Nuevo."""
         self._name["input"].setText(name or "")
         self._address["input"].setText(address or "")
         self._email["input"].setText(email or "")
         self._phone["input"].setText(phone or "")
+
+    def mark_found(self) -> None:
+        """Indicador «Encontrado» sin cambiar los campos."""
         self._set_badge("found")
         self._set_rut_hint("existing")
 

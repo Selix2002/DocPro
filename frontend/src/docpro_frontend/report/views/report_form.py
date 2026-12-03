@@ -27,6 +27,8 @@ class ReportForm(QWidget):
         set_number(str)
         lock_number()
         get_client_data() -> dict
+        import_current() -> (dict, int)
+        apply_import(payload)
     """
 
     field_changed = Signal()
@@ -128,6 +130,52 @@ class ReportForm(QWidget):
             self._obs_active_frame.setVisible(True)
             self._obs_is_active = True
             self._obs.setPlainText(observations_from_db)
+
+    def import_current(self) -> tuple[dict, int]:
+        """Para el diálogo de importación: valores actuales por campo
+        (``report_import.current_fields``) y cuántas secciones con contenido hay."""
+        from docpro_backend.services.report_import import current_fields
+
+        client = dict(self._client.get_client_data())
+        if (client.get("phone") or "").replace(" ", "") == "+569":
+            client["phone"] = ""  # prefijo que el campo trae por defecto
+        current = current_fields(client, self._meta_row.get_issue_date(), self._trabajo.get_data())
+        filled = sum(1 for s in self._sections_list.get_data()
+                     if s.get("content") or s.get("subsections"))
+        return current, filled
+
+    def apply_import(self, payload: dict) -> None:
+        """Llena el formulario con lo importado (``ImportReportDialog.payload``).
+
+        Secciones: reemplazo completo (``None`` = se mantienen). Cliente, fecha de
+        emisión y Trabajo: un valor propuesto reemplaza al actual; ``None`` no
+        borra. Observaciones: se activan con el texto propuesto. No emite
+        ``field_changed``: el servicio decide cuándo guardar.
+        """
+        from docpro_backend.services.report_import import merge_client, merge_trabajo
+
+        if payload.get("issue_date"):
+            self._meta_row.set_issue_date(payload["issue_date"])
+
+        proposed = payload.get("client") or {}
+        client = merge_client(self._client.get_client_data(), proposed)
+        if proposed.get("rut"):
+            self._client.set_rut(client["rut"])
+        self._client.set_client_fields(client.get("name"), client.get("address"),
+                                       client.get("email"), client.get("phone"))
+
+        trabajo = merge_trabajo(self._trabajo.get_data(), payload.get("trabajo") or {})
+        self._trabajo.reset()  # set_data agrega los campos extra: sin reset se duplican
+        self._trabajo.set_data(trabajo)
+
+        if payload.get("sections") is not None:
+            self._sections_list.set_data(payload["sections"])
+
+        if payload.get("observations"):
+            self._obs_inactive_widget.setVisible(False)
+            self._obs_active_frame.setVisible(True)
+            self._obs_is_active = True
+            self._obs.setPlainText(payload["observations"])
 
     def set_number(self, number: str) -> None:
         self._meta_row.set_number(number)

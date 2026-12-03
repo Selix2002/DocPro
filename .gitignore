@@ -32,3 +32,7 @@ secret.key
 .coverage.*
 htmlcov/
 coverage.xml
+*.tex
+*.md
+# Excepto los textos de ejemplo que usan los tests
+!tests/data/**/*.md

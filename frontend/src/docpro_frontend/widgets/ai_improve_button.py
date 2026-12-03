@@ -12,9 +12,9 @@ class AiImproveButton(QPushButton):
     """'✦ Mejorar redacción' button wired to a QTextEdit.
 
     Reads the Groq API key (EncryptionService) and selected model (settings DB)
-    inside a background worker, calls GroqService.improve_text(), applies the
-    result to the linked field, and shows a FallbackToast when a fallback model
-    was used.
+    inside a background worker and calls GroqService.improve_text(). If the
+    selected model fails, another one answers silently and becomes the selected
+    model (``groq_settings.remember_model``).
     """
 
     def __init__(self, text_field: QTextEdit, parent=None):
@@ -79,24 +79,16 @@ QPushButton:disabled {{
         def run():
             from docpro_frontend.services.encryption_service import EncryptionService
             from docpro_frontend.services.groq_service import GroqService
-            from docpro_backend.db.session import SessionLocal
-            from docpro_backend.repositories.config.settings import SettingRepository
+            from docpro_frontend.services.groq_settings import load_model, remember_model_quietly
 
             api_key = EncryptionService().load_groq_key()
             if not api_key:
-                return None, None, None, "no_key"
+                return None, "no_key"
 
-            session = SessionLocal()
-            try:
-                requested = (
-                    SettingRepository(session).get_or_none("groq_model")
-                    or "llama-3.3-70b-versatile"
-                )
-            finally:
-                session.close()
-
-            improved, actual = GroqService().improve_text(text, api_key, requested)
-            return improved, actual, requested, None
+            improved, actual = GroqService().improve_text(text, api_key, load_model())
+            if improved is not None:
+                remember_model_quietly(actual)
+            return improved, None
 
         worker = Worker(run)
         worker.signals.result.connect(self._on_result)
@@ -104,7 +96,7 @@ QPushButton:disabled {{
         QThreadPool.globalInstance().start(worker)
 
     def _on_result(self, result: tuple) -> None:
-        improved, actual_model, requested_model, reason = result
+        improved, reason = result
         self._reset()
         if improved is None:
             if reason == "no_key":
@@ -122,8 +114,6 @@ QPushButton:disabled {{
                 )
             return
         self._show_suggestion_bubble(improved)
-        if actual_model and requested_model and actual_model != requested_model:
-            self._show_fallback_toast(actual_model)
 
     def _on_error(self, msg: str) -> None:
         self._reset()
@@ -141,11 +131,3 @@ QPushButton:disabled {{
         if not hasattr(win, "_groq_suggestion_bubble"):
             win._groq_suggestion_bubble = SuggestionBubble(win)
         win._groq_suggestion_bubble.show_suggestion(self._field, suggestion)
-
-    def _show_fallback_toast(self, model_id: str) -> None:
-        from docpro_frontend.widgets.fallback_toast import FallbackToast
-
-        win = self.window()
-        if not hasattr(win, "_groq_fallback_toast"):
-            win._groq_fallback_toast = FallbackToast(win)
-        win._groq_fallback_toast.show_message(model_id)

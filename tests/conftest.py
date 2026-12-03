@@ -230,6 +230,7 @@ def reset_globals():
     if theme is not None:
         theme.current = saved_theme if saved_theme is not None else theme._LIGHT
         theme._mode = "light"
+        theme._restyle_wrapper = None  # lo instala build_window (overlay de la ventana)
         if theme._filter is not None:  # filtro del modo oscuro (normaliza hojas)
             from PySide6.QtWidgets import QApplication
 
@@ -454,6 +455,7 @@ def enc_dir(isolated_env):
 _POOL_MODULES = (
     "docpro_frontend.dashboard_widget",
     "docpro_frontend.quote.views.quote_form",
+    "docpro_frontend.report.views.import_dialog",
     "docpro_frontend.report.views.meta_row",
     "docpro_frontend.services.clients_service",
     "docpro_frontend.services.dashboard_service",
@@ -461,6 +463,8 @@ _POOL_MODULES = (
     "docpro_frontend.services.quote_service",
     "docpro_frontend.services.report_service",
     "docpro_frontend.services.search_service",
+    "docpro_frontend.services.busy",
+    "docpro_frontend.services.warmup",
     "docpro_frontend.services.settings_service",
     "docpro_frontend.widgets.ai_improve_button",
 )
@@ -801,10 +805,20 @@ class FakeGroq:
     """Sustituye a ``groq_service.Groq``.
 
     - ``replies[model] = "texto"`` o una excepción (instancia) para ese modelo.
+      Una lista se consume en orden (una entrada por llamada; la última se repite).
+      ``FakeGroq.Reply(content, finish_reason, ...)`` fija ``finish_reason``.
     - ``default_reply``: respuesta para modelos sin entrada en ``replies``.
     - ``models_error``: excepción que lanza ``models.list()`` (validación de key).
-    - ``calls``: lista de dicts ``{"api_key", "model", "messages"}``.
+    - ``calls``: lista de dicts ``{"api_key", "model", "messages", "kwargs", "client_kwargs"}``.
+    - ``headers``: cabeceras de la respuesta cruda (``with_raw_response``).
     """
+
+    @dataclass
+    class Reply:
+        content: str
+        finish_reason: str = "stop"
+        prompt_tokens: int = 100
+        completion_tokens: int = 50
 
     def __init__(self) -> None:
         self.replies: dict[str, object] = {}
@@ -812,15 +826,32 @@ class FakeGroq:
         self.models_error: Exception | None = None
         self.calls: list[dict] = []
         self.models_list_calls: int = 0
+        self.headers: dict[str, str] = {"x-ratelimit-limit-tokens": "12000"}
 
-    def __call__(self, api_key: str | None = None, **_kw):
-        def create(model, messages, **_kwargs):
-            self.calls.append({"api_key": api_key, "model": model, "messages": messages})
-            reply = self.replies.get(model, self.default_reply)
+    def _next_reply(self, model):
+        reply = self.replies.get(model, self.default_reply)
+        if isinstance(reply, list):
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        return reply
+
+    def __call__(self, api_key: str | None = None, **client_kw):
+        def create(model, messages, **kwargs):
+            self.calls.append({"api_key": api_key, "model": model, "messages": messages,
+                               "kwargs": kwargs, "client_kwargs": client_kw})
+            reply = self._next_reply(model)
             if isinstance(reply, BaseException):
                 raise reply
-            message = SimpleNamespace(content=reply)
-            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+            if not isinstance(reply, FakeGroq.Reply):
+                reply = FakeGroq.Reply(reply)
+            choice = SimpleNamespace(message=SimpleNamespace(content=reply.content),
+                                     finish_reason=reply.finish_reason)
+            usage = SimpleNamespace(prompt_tokens=reply.prompt_tokens,
+                                    completion_tokens=reply.completion_tokens)
+            return SimpleNamespace(choices=[choice], usage=usage)
+
+        def create_raw(**kwargs):
+            parsed = create(**kwargs)
+            return SimpleNamespace(headers=dict(self.headers), parse=lambda: parsed)
 
         def list_models():
             self.models_list_calls += 1
@@ -828,8 +859,10 @@ class FakeGroq:
                 raise self.models_error
             return SimpleNamespace(data=[SimpleNamespace(id="llama-3.3-70b-versatile")])
 
+        completions = SimpleNamespace(
+            create=create, with_raw_response=SimpleNamespace(create=create_raw))
         return SimpleNamespace(
-            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            chat=SimpleNamespace(completions=completions),
             models=SimpleNamespace(list=list_models),
         )
 
@@ -853,6 +886,28 @@ class FakeGroq:
 
         resp = httpx.Response(status_code, request=self._request())
         return groq.APIStatusError(f"HTTP {status_code}", response=resp, body=None)
+
+    def rate_limit_error(self, retry_after: str | None = "42") -> Exception:
+        import groq
+        import httpx
+
+        headers = {"retry-after": retry_after} if retry_after is not None else {}
+        resp = httpx.Response(429, request=self._request(), headers=headers)
+        return groq.RateLimitError("Rate limit reached", response=resp, body=None)
+
+    def json_validate_error(self, failed_generation: str = '{"secciones": [') -> Exception:
+        import groq
+        import httpx
+
+        resp = httpx.Response(400, request=self._request())
+        body = {"error": {"code": "json_validate_failed", "failed_generation": failed_generation,
+                          "message": "Failed to generate JSON"}}
+        return groq.BadRequestError("json_validate_failed", response=resp, body=body)
+
+    def timeout_error(self) -> Exception:
+        import groq
+
+        return groq.APITimeoutError(request=self._request())
 
     def connection_error(self) -> Exception:
         import groq
@@ -966,7 +1021,7 @@ def fake_weasyprint(monkeypatch) -> FakeWeasyprint:
 @pytest.fixture
 def main_window(qtbot, db_engine, fake_gmail):
     """Ventana completa vía ``build_window()`` sobre la BD temporal y Gmail simulado."""
-    from docpro_frontend.main import build_window
+    from docpro_frontend.app_window import build_window
 
     ui = build_window(gmail_svc=fake_gmail.service)
     qtbot.addWidget(ui.window)
