@@ -293,8 +293,8 @@ def test_fake_groq(online, fake_groq):
 
     fake_groq.replies["llama-3.3-70b-versatile"] = fake_groq.status_error(503)
     text_out, model = GroqService().improve_text("texto", "gsk_x", "llama-3.3-70b-versatile")
-    assert (text_out, model) == ("Texto mejorado por IA.", "groq/compound-mini")
-    assert [c["model"] for c in fake_groq.calls] == ["llama-3.3-70b-versatile", "groq/compound-mini"]
+    assert (text_out, model) == ("Texto mejorado por IA.", "openai/gpt-oss-120b")
+    assert [c["model"] for c in fake_groq.calls] == ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
 
     fake_groq.models_error = fake_groq.auth_error()
     assert GroqService().validate("gsk_x", "m") == (False, "API key inválida")

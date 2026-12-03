@@ -69,3 +69,37 @@ def test_bp09_real_report_pdf_has_number_and_sections(session, tmp_path):
     assert "Diagnóstico inicial" in text and "Mediciones" in text and "Trabajos realizados" in text
     assert re.search(r"\b1\.1\b", text)
     assert "María Pérez" in text
+
+
+def test_report_pdf_uppercases_values_but_not_titles_or_email(session, tmp_path):
+    """Las mayúsculas del informe se aplican al renderizar: ítems, observaciones,
+    valores del cliente y del recuadro de contexto. Títulos y correo quedan como
+    se escribieron, y la BD conserva el texto original."""
+    from docpro_backend.services.pdf_service import render_report_pdf, report_pdf_filename
+    from docpro_backend.services.report_service import get_company
+    from tests.factories import make_client
+
+    client = make_client(session, name="Panadería Ñandú", address="Av. Bulnes 01855",
+                         email="Contacto@Ejemplo.cl")
+    report = make_report(
+        session, client=client,
+        trabajo={"local": "Sala de máquinas", "tipo_equipo": "Unidad split"},
+        sections=[
+            {"title": "Diagnóstico inicial", "content": "Presión de succión de 4 psi con R134a.",
+             "subsections": [{"title": "Mediciones", "content": "Vibración en el rodamiento"}]},
+            {"title": "Trabajos realizados", "content": "Limpieza del condensador."},
+        ],
+    )
+    out = tmp_path / report_pdf_filename(report)
+    render_report_pdf(report, get_company(session), None, None, None, out)
+
+    _, text = _pdf_text(out)
+    for upper in ("PRESIÓN DE SUCCIÓN DE 4 PSI CON R134A.", "VIBRACIÓN EN EL RODAMIENTO",
+                  "PANADERÍA ÑANDÚ", "AV. BULNES 01855", "SALA DE MÁQUINAS", "UNIDAD SPLIT",
+                  "LIMPIEZA DEL CONDENSADOR."):
+        assert upper in text, upper
+    assert "Diagnóstico inicial" in text and "Mediciones" in text
+    assert "Trabajos realizados" in text
+    assert "Contacto@Ejemplo.cl" in text
+    assert "Presión de succión" not in text
+    assert any("Presión de succión" in (s.content or "") for s in report.sections)

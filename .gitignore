@@ -32,3 +32,5 @@ secret.key
 .coverage.*
 htmlcov/
 coverage.xml
+*.tex
+*.md

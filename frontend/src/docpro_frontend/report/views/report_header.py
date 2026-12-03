@@ -2,6 +2,11 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton
 from PySide6.QtCore import Signal, Qt
 
 from docpro_frontend.report.styles import report_styles as S
+from docpro_frontend.services import connectivity
+
+_IMPORT_TIP = "Importar desde texto: pega el informe y la IA llena el formulario"
+_IMPORT_OFFLINE_TIP = "Sin conexión a internet"
+_IMPORT_NO_KEY_TIP = "Configura la API key de Groq en Configuración → IA · Groq"
 
 
 class ReportHeader(QWidget):
@@ -13,6 +18,7 @@ class ReportHeader(QWidget):
         finalize_requested
         delete_requested
         generate_pdf_requested
+        import_requested        — «✦ Importar» desde texto (solo Borrador)
     Methods:
         set_document_number(str)
         set_status(str)
@@ -29,6 +35,7 @@ class ReportHeader(QWidget):
     number_change_requested = Signal(str)
     duplicate_requested     = Signal()
     versions_requested      = Signal()
+    import_requested        = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,6 +107,18 @@ class ReportHeader(QWidget):
         h.addWidget(self._history_btn)
         h.addSpacing(8)
 
+        # Importar desde texto (solo Borrador; requiere conexión y API key)
+        self._import_btn = QPushButton("✦ Importar")
+        self._import_btn.setStyleSheet(S.btn_header_ghost())
+        self._import_btn.clicked.connect(self.import_requested)
+        self._import_status_ok = True
+        self._import_has_key = True
+        mon = connectivity.monitor()
+        self._import_offline = not mon.is_online()
+        mon.changed.connect(self._on_connectivity)
+        h.addWidget(self._import_btn)
+        h.addSpacing(8)
+
         # Eliminar
         self._delete_btn = QPushButton("Eliminar")
         self._delete_btn.setStyleSheet(S.btn_header_danger())
@@ -141,6 +160,8 @@ class ReportHeader(QWidget):
         self._finalize_btn.clicked.connect(self.finalize_requested)
         h.addWidget(self._finalize_btn)
 
+        self._update_import_btn()
+
     # ── Public ────────────────────────────────────────────────────────────────
 
     def set_document_number(self, number: str) -> None:
@@ -165,6 +186,31 @@ class ReportHeader(QWidget):
         self._finalize_btn.setVisible(is_borrador)
         self._delete_btn.setVisible(is_borrador)
         self._send_btn.setVisible(is_finalizado)
+        self._import_status_ok = is_borrador
+        self._update_import_btn()
+
+    def set_import_key_available(self, available: bool) -> None:
+        """Sin API key de Groq el botón de importar queda desactivado."""
+        self._import_has_key = bool(available)
+        self._update_import_btn()
+
+    def import_enabled(self) -> bool:
+        return self._import_btn.isVisibleTo(self) and self._import_btn.isEnabled()
+
+    def _on_connectivity(self, online: bool) -> None:
+        self._import_offline = not online
+        self._update_import_btn()
+
+    def _update_import_btn(self) -> None:
+        self._import_btn.setVisible(self._import_status_ok)
+        self._import_btn.setEnabled(self._import_has_key and not self._import_offline)
+        if self._import_offline:
+            tip = _IMPORT_OFFLINE_TIP
+        elif not self._import_has_key:
+            tip = _IMPORT_NO_KEY_TIP
+        else:
+            tip = _IMPORT_TIP
+        self._import_btn.setToolTip(tip)
 
     def set_autosave_state(self, state: str) -> None:
         """state: 'saving' | 'saved' | 'error' | 'idle'"""

@@ -1,16 +1,11 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton
 from PySide6.QtCore import Signal
 
+from docpro_frontend.services.groq_service import MODELS, resolve_model
 from docpro_frontend.settings.styles import settings_styles as S
 from docpro_frontend.settings.widgets.pass_field import PassField
 
-
-_MODELS = [
-    "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "openai/gpt-oss-120b",
-    "groq/compound-mini",
-]
+_MODELS = list(MODELS)
 
 
 class GroqForm(QWidget):
@@ -71,7 +66,7 @@ class GroqForm(QWidget):
 
     def set_data(self, api_key: str, model: str) -> None:
         self._key_field.set_text(api_key)
-        index = self._model_combo.findText(model)
+        index = self._model_combo.findText(resolve_model(model))
         if index >= 0:
             self._model_combo.setCurrentIndex(index)
 

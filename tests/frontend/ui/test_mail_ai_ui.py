@@ -245,26 +245,30 @@ def test_ui82_reject_keeps_text(ai, qtbot):
     assert not bubble.isVisible()
 
 
-def test_ui83_fallback_model_shows_toast(ai, db_engine):
-    """UI-83: si el modelo pedido falla y se usa uno de respaldo → ``FallbackToast``
-    con el modelo usado."""
+def test_ui83_fallback_model_is_silent_and_remembered(ai, db_engine):
+    """UI-83: si el modelo elegido falla, responde otro sin avisar (no hay
+    toast) y queda guardado como el modelo elegido (lo que muestra Ajustes)."""
     from sqlalchemy import text
 
     with db_engine.begin() as con:
         con.execute(text("INSERT OR REPLACE INTO settings (key, value) VALUES ('groq_model', :m)"),
                     {"m": "llama-3.3-70b-versatile"})
-    ai.groq.replies["llama-3.3-70b-versatile"] = ai.groq.status_error(503)
+    ai.groq.replies["llama-3.3-70b-versatile"] = ai.groq.status_error(404)
     ai.field.setPlainText("texto")
     ai.button.click()
 
-    from docpro_frontend.services.groq_service import _FALLBACK_CHAIN
-
-    used = ai.groq.calls[-1]["model"]
-    assert used != "llama-3.3-70b-versatile" and used in _FALLBACK_CHAIN
-    toast = getattr(ai.win, "_groq_fallback_toast", None)
-    assert toast is not None and toast.isVisible()
-    assert used in toast._msg.text()
+    assert [c["model"] for c in ai.groq.calls] == ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
+    assert not hasattr(ai.win, "_groq_fallback_toast")
     assert _bubble(ai).isVisible()
+    with db_engine.connect() as con:
+        stored = con.execute(text("SELECT value FROM settings WHERE key = 'groq_model'")).scalar()
+    assert stored == "openai/gpt-oss-120b"
+
+    # La siguiente petición ya parte del modelo que respondió.
+    ai.groq.calls.clear()
+    ai.field.setPlainText("otro texto")
+    ai.button.click()
+    assert [c["model"] for c in ai.groq.calls] == ["openai/gpt-oss-120b"]
 
 
 def test_ui83_no_api_key_informs_and_reenables(ai, answer_dialogs):

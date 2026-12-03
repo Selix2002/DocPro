@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QObject, QEvent, Signal
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtPdf import QPdfDocument
 
+from docpro_frontend.widgets.spinner import Spinner
 from docpro_frontend.quote.styles import quote_styles as S
 
 _SLOT_PLACEHOLDER = 0
@@ -206,13 +207,12 @@ class PreviewPanel(QWidget):
         loading = QWidget()
         ld = QVBoxLayout(loading)
         ld.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ld_icon = QLabel("⏳")
-        ld_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ld_icon.setStyleSheet("font-size: 32px; background: transparent;")
+        ld_icon = Spinner(40, "amber")
+        self._loading_spinner = ld_icon
         ld_msg = QLabel("Generando vista previa…")
         ld_msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ld_msg.setStyleSheet(S.preview_loading_label())
-        ld.addWidget(ld_icon)
+        ld.addWidget(ld_icon, 0, Qt.AlignmentFlag.AlignHCenter)
         ld.addSpacing(12)
         ld.addWidget(ld_msg)
         self._stack.addWidget(loading)  # index 2

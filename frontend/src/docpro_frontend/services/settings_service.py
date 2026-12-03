@@ -13,9 +13,10 @@ from docpro_backend.services import number_service
 
 import docpro_frontend.theme as theme
 from docpro_frontend.services.backup_service import BackupService
+from docpro_frontend.services.busy import busy_overlay, wait
 from docpro_frontend.services.encryption_service import EncryptionService
 from docpro_frontend.services.gmail_service import run_oauth_flow
-from docpro_frontend.services.groq_service import GroqService
+from docpro_frontend.services.groq_service import GroqService, resolve_model
 from docpro_frontend.services.worker import Worker
 from docpro_frontend.settings.views.settings_widget import SettingsWidget
 
@@ -134,7 +135,7 @@ class SettingsService:
     def _load_groq(self, session) -> None:
         repo = SettingRepository(session)
         api_key = self._enc.load_groq_key() or ""
-        model = repo.get_or_none("groq_model") or "llama-3.3-70b-versatile"
+        model = resolve_model(repo.get_or_none("groq_model"))
         self._forms.groq_form.set_data(api_key, model)
         if api_key:
             self._widget.content.update_card_status("groq", "Sin validar", "warn")
@@ -278,7 +279,10 @@ class SettingsService:
     # ── Handlers ──────────────────────────────────────────────────────
 
     def _on_groq_validate(self, api_key: str, model: str) -> None:
-        ok, message = self._groq_svc.validate(api_key, model)
+        # Llamada de red: en otro hilo, para no congelar la ventana hasta el timeout.
+        groq_svc = self._groq_svc
+        with busy_overlay(self._widget, "Validando la API key…"):
+            ok, message = wait(lambda: groq_svc.validate(api_key, model))
         if ok:
             self._widget.content.update_card_status("groq", "Validada", "ok")
             self._widget.sidebar.update_tile_status("groq", "OK", "ok")
@@ -343,7 +347,8 @@ class SettingsService:
             # Un backup de una versión anterior queda con el esquema actual.
             from docpro_frontend.services.profile_bootstrap import run_migrations
 
-            run_migrations(db_path, configure_logger=False)
+            with busy_overlay(self._widget, "Actualizando la base de datos…"):
+                wait(lambda: run_migrations(db_path, configure_logger=False))
         except Exception as exc:
             logging.getLogger(__name__).exception("No se pudo migrar el backup restaurado")
             dispose_engine()

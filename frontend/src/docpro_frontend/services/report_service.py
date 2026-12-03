@@ -7,12 +7,16 @@ from PySide6.QtCore import QObject, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from docpro_backend.services.rut import compact_rut
 from docpro_frontend.mail.views.email_composer_dialog import EmailComposerDialog
 from docpro_frontend.report.views.report_widget import ReportWidget
 from docpro_frontend.services.gmail_service import GmailService
+from docpro_frontend.services.busy import run_busy
 from docpro_frontend.services.worker import Worker
 from docpro_frontend.services.versions_service import load_versions, restore_version
+from docpro_frontend.widgets.loading_overlay import LoadingOverlay
 from docpro_frontend.widgets.versions_panel import VersionsPanel
+from docpro_frontend.report.views.import_dialog import ImportReportDialog
 
 
 class ReportService(QObject):
@@ -31,6 +35,7 @@ class ReportService(QObject):
     def __init__(self, widget: ReportWidget, gmail_svc: GmailService) -> None:
         super().__init__()
         self._widget    = widget
+        LoadingOverlay.for_widget(widget).set_accent("blue")
         self._header    = widget.header
         self._form      = widget.form
         self._preview   = widget.preview
@@ -60,6 +65,13 @@ class ReportService(QObject):
         self._autosave_timer.setInterval(800)
         self._autosave_timer.timeout.connect(self._do_autosave)
 
+        # Vista previa desde el formulario cuando el informe aún no se puede
+        # guardar (sin RUT o nombre): mismo retardo que el autosave.
+        self._form_preview_timer = QTimer(self)
+        self._form_preview_timer.setSingleShot(True)
+        self._form_preview_timer.setInterval(800)
+        self._form_preview_timer.timeout.connect(self._render_form_preview)
+
         self._wire_signals()
 
     # ── Public ────────────────────────────────────────────────────────────────
@@ -85,6 +97,7 @@ class ReportService(QObject):
     def open_new(self) -> None:
         self.end_session()
         self._autosave_timer.stop()
+        self._form_preview_timer.stop()
         self._doc_id            = None
         self._current_client_id = None
         self._status            = "Borrador"
@@ -104,6 +117,7 @@ class ReportService(QObject):
         self._header.set_number_editable(False)
         self._header.set_duplicate_enabled(False)
         self._header.set_versions_enabled(False)
+        self._header.set_import_key_available(_has_groq_key())
         self._preview.clear()
 
         worker = Worker(_preview_next_number)
@@ -114,6 +128,7 @@ class ReportService(QObject):
     def open_existing(self, doc_id: int) -> None:
         self.end_session()
         self._autosave_timer.stop()
+        self._form_preview_timer.stop()
         self._doc_id            = doc_id
         self._current_client_id = None
         self._status            = "Borrador"
@@ -128,13 +143,12 @@ class ReportService(QObject):
         self._preview_slot      = 0
         self._header.set_document_number("…")
         self._header.set_autosave_state("idle")
+        self._header.set_import_key_available(_has_groq_key())
         self._form.reset()
         self._preview.clear()
 
-        worker = Worker(lambda: _load_report(doc_id))
-        worker.signals.result.connect(self._on_loaded)
-        worker.signals.error.connect(self._on_load_error)
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _load_report(doc_id), self._on_loaded,
+                 self._on_load_error, "Abriendo el informe…")
 
     # ── Versiones (🕓) ────────────────────────────────────────────────────────
 
@@ -174,11 +188,10 @@ class ReportService(QObject):
             return
         self._autosave_timer.stop()
         doc_id = self._doc_id
-        worker = Worker(lambda: restore_version(doc_id, version_num))
-        worker.signals.result.connect(self._on_version_restored)
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al restaurar", msg[:200]))
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: restore_version(doc_id, version_num),
+                 self._on_version_restored,
+                 lambda msg: QMessageBox.critical(self._widget, "Error al restaurar", msg[:200]),
+                 "Restaurando la versión…")
 
     def _on_version_restored(self, _version_num: int) -> None:
         if self._versions_panel is not None:
@@ -189,6 +202,88 @@ class ReportService(QObject):
         self._session_dirty = False
         self.open_existing(doc_id)
         self._session_dirty = True
+
+    # ── Importar desde texto ─────────────────────────────────────────────────
+
+    def _on_import_requested(self) -> None:
+        if self._status != "Borrador" or self._loading:
+            return
+        current, section_count = self._form.import_current()
+        dlg = ImportReportDialog(current, section_count, self._widget)
+        accepted = dlg.exec() == ImportReportDialog.DialogCode.Accepted
+        payload = dlg.payload()
+        dlg.deleteLater()
+        if not accepted or payload is None:
+            return
+        self.apply_import(payload)
+
+    def apply_import(self, payload: dict) -> None:
+        """Aplica una importación: versión previa (si el informe ya existe),
+        llenar el formulario y, cuando termina la búsqueda del RUT, un autosave.
+
+        El orden importa: si el autosave corriera antes de saber si el RUT es de
+        un cliente guardado, un informe existente se reasignaría al cliente
+        equivocado (``_reassign_client_and_update_report``)."""
+        self._autosave_timer.stop()
+        gen = self._session_gen
+        doc_id = self._doc_id
+        if doc_id is None:
+            self._fill_from_import(payload, gen)
+            return
+        self._header.set_autosave_state("saving")
+        worker = Worker(lambda: _save_exit_version(doc_id))
+        worker.signals.result.connect(self._guarded(gen, lambda _: self._fill_from_import(payload, gen)))
+        worker.signals.error.connect(self._guarded(gen, self._on_import_version_error))
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_import_version_error(self, msg: str) -> None:
+        self._header.set_autosave_state("error")
+        QMessageBox.critical(
+            self._widget, "Importar desde texto",
+            f"No se pudo guardar la versión previa; no se aplicó la importación.\n{msg[:200]}")
+
+    def _fill_from_import(self, payload: dict, gen: int) -> None:
+        before_rut = self._form.client_section.get_rut()
+        self._loading = True
+        try:
+            self._form.apply_import(payload)
+        finally:
+            self._loading = False
+        self._session_dirty = True
+
+        rut = self._form.client_section.get_rut()
+        rut_changed = compact_rut(rut) != compact_rut(before_rut)
+        if payload["client"].get("rut") and (rut_changed or self._current_client_id is None):
+            self._current_client_id = None
+            self._header.set_autosave_state("saving")
+            worker = Worker(lambda: _lookup_client(rut))
+            worker.signals.result.connect(self._guarded(gen, self._on_import_client_found))
+            worker.signals.error.connect(self._guarded(gen, lambda _: self._on_import_client_missing()))
+            QThreadPool.globalInstance().start(worker)
+            return
+        self._autosave_after_import()
+
+    def _on_import_client_found(self, client) -> None:
+        # El diálogo ya propuso los datos guardados (y el usuario pudo editarlos):
+        # solo se fija el cliente, sin volver a pisar los campos.
+        self._current_client_id = client.id
+        self._form.client_section.mark_found()
+        self._autosave_after_import()
+
+    def _on_import_client_missing(self) -> None:
+        self._current_client_id = None
+        self._form.client_section.show_not_found()
+        self._autosave_after_import()
+
+    def _autosave_after_import(self) -> None:
+        if self._can_save():
+            self._header.set_autosave_state("saving")
+            self._do_autosave()
+        else:
+            # Sin RUT/nombre (o RUT nuevo inválido) no se guarda: el diálogo lo
+            # avisó. La vista previa se genera igual, desde el formulario.
+            self._header.set_autosave_state("idle")
+            self._render_form_preview()
 
     # ── Signal wiring ─────────────────────────────────────────────────────────
 
@@ -203,6 +298,7 @@ class ReportService(QObject):
         self._header.number_change_requested.connect(self._on_number_change_requested)
         self._header.duplicate_requested.connect(self._on_duplicate)
         self._header.versions_requested.connect(self._on_versions_requested)
+        self._header.import_requested.connect(self._on_import_requested)
         self._ctrl_s = QShortcut(QKeySequence.StandardKey.Save, self._widget)
         self._ctrl_s.activated.connect(self._on_ctrl_s)
 
@@ -218,10 +314,13 @@ class ReportService(QObject):
     def _on_field_changed(self) -> None:
         if self._loading:
             return
-        if not self._can_save():
-            return
         if self._status != "Borrador":
             return
+        if not self._can_save():
+            # No se guarda todavía, pero la vista previa sigue lo que se escribe.
+            self._form_preview_timer.start()
+            return
+        self._form_preview_timer.stop()
         self._header.set_autosave_state("saving")
         self._autosave_timer.start(800)
 
@@ -494,12 +593,10 @@ class ReportService(QObject):
             return
 
         doc_id = self._doc_id
-        worker = Worker(lambda: _duplicate_report(doc_id))
-        worker.signals.result.connect(lambda rm: self.open_existing(rm.document_id))
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al duplicar", msg)
-        )
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _duplicate_report(doc_id),
+                 lambda rm: self.open_existing(rm.document_id),
+                 lambda msg: QMessageBox.critical(self._widget, "Error al duplicar", msg),
+                 "Duplicando el informe…")
 
     def _on_delete(self) -> None:
         if self._doc_id is None:
@@ -565,15 +662,36 @@ class ReportService(QObject):
     # ── Preview render (Ctrl+S) ───────────────────────────────────────────────
 
     def _on_ctrl_s(self) -> None:
-        if self._doc_id is None or self._preview_locked or self._loading:
+        if self._loading:
+            return
+        if self._doc_id is None or not self._can_save():
+            # Sin guardar (o sin poder guardar): vista previa desde el formulario.
+            self._render_form_preview()
+            return
+        if self._preview_locked:
             return
         self._trigger_preview_render(self._doc_id)
 
     def _trigger_preview_render(self, doc_id: int) -> None:
+        self._start_preview(lambda slot: _render_pdf_preview(doc_id, slot))
+
+    def _render_form_preview(self) -> None:
+        """Vista previa con lo que muestra el formulario, sin pasar por la BD:
+        sirve aunque falten el RUT, el nombre u otro dato obligatorio."""
+        self._form_preview_timer.stop()
+        if self._preview_locked:
+            self._form_preview_timer.start()  # hay un render en curso: reintentar
+            return
+        model = _form_preview_model(self._form.get_data(), self._form.get_client_data())
+        self._start_preview(lambda slot: _render_preview_model(model, f"form_{slot}"))
+
+    def _start_preview(self, render) -> None:
+        """``render(slot) -> Path`` en un worker; alterna dos archivos para no
+        pisar el PDF que el visor tiene abierto."""
         self._preview_locked = True
         next_slot = 1 - self._preview_slot
         self._preview.set_loading(True)
-        worker = Worker(lambda: _render_pdf_preview(doc_id, next_slot))
+        worker = Worker(lambda: render(next_slot))
         worker.signals.result.connect(self._on_preview_ready)
         worker.signals.error.connect(self._on_preview_error)
         QThreadPool.globalInstance().start(worker)
@@ -611,11 +729,10 @@ class ReportService(QObject):
             return
         doc_id      = self._doc_id
         chosen_path = Path(chosen)
-        worker = Worker(lambda: _render_pdf_to_path(doc_id, chosen_path))
-        worker.signals.result.connect(lambda _: self._header.set_autosave_state("saved"))
-        worker.signals.error.connect(self._on_pdf_error)
         self._header.set_autosave_state("saving")
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _render_pdf_to_path(doc_id, chosen_path),
+                 lambda _: self._header.set_autosave_state("saved"),
+                 self._on_pdf_error, "Exportando el PDF…")
 
     def _on_pdf_error(self, msg: str) -> None:
         self._header.set_autosave_state("error")
@@ -640,14 +757,10 @@ class ReportService(QObject):
         client_name  = client_data.get("name") or ""
         subject      = f"Informe Técnico {self._doc_number} - {client_name}"
 
-        worker = Worker(lambda: _render_report_for_send(doc_id))
-        worker.signals.result.connect(
-            lambda path: self._open_composer(path, doc_id, client_email, subject)
-        )
-        worker.signals.error.connect(
-            lambda msg: QMessageBox.critical(self._widget, "Error al generar PDF", msg)
-        )
-        QThreadPool.globalInstance().start(worker)
+        run_busy(self._widget, lambda: _render_report_for_send(doc_id),
+                 lambda path: self._open_composer(path, doc_id, client_email, subject),
+                 lambda msg: QMessageBox.critical(self._widget, "Error al generar PDF", msg),
+                 "Preparando el PDF…")
 
     def _open_composer(
         self, pdf_path: Path, expected_doc_id: int, recipient: str, subject: str
@@ -690,15 +803,14 @@ class ReportService(QObject):
     ) -> None:
         self._header.set_autosave_state("saving")
         gmail_svc = self._gmail_svc
-        worker = Worker(
+        run_busy(
+            self._widget,
             lambda: _send_email_via_gmail(
                 gmail_svc, recipient, subject, body, pdf_path, doc_id,
                 extra_attachments or [], pdf_name,
-            )
+            ),
+            self._on_send_success, self._on_send_error, "Enviando el correo…",
         )
-        worker.signals.result.connect(self._on_send_success)
-        worker.signals.error.connect(self._on_send_error)
-        QThreadPool.globalInstance().start(worker)
 
     def _on_send_success(self, _) -> None:
         self._status = "Enviado"
@@ -1060,6 +1172,15 @@ def _delete_report(doc_id: int):
         session.close()
 
 
+def _has_groq_key() -> bool:
+    try:
+        from docpro_frontend.services.encryption_service import EncryptionService
+
+        return bool(EncryptionService().load_groq_key())
+    except Exception:
+        return False
+
+
 def _lookup_client(rut: str):
     try:
         from docpro_backend.db.session import SessionLocal
@@ -1076,19 +1197,64 @@ def _lookup_client(rut: str):
 
 
 def _render_pdf_preview(doc_id: int, slot: int) -> Path:
+    from docpro_backend.db.session import SessionLocal
+    from docpro_backend.services.report_service import get_report
+
+    session = SessionLocal()
+    try:
+        report = get_report(session, doc_id)
+    finally:
+        session.close()
+    return _render_preview_model(report, f"{doc_id}_{slot}")
+
+
+def _form_preview_model(data: dict, client: dict):
+    """Modelo de informe para la vista previa armado desde el formulario
+    (``ReportForm.get_data`` + ``get_client_data``), con las mismas reglas de
+    secciones que el guardado. No es un dataclass: el PDF no lleva XMP."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    inputs: list = []
+    _apply_sections(None, 0, data.get("sections") or [],
+                    lambda _session, _doc_id, section_inputs: inputs.extend(section_inputs),
+                    data.get("trabajo"), data.get("observations"))
+    ids = {inp.temp_id: n for n, inp in enumerate(inputs, 1)}
+    sections = tuple(
+        SimpleNamespace(id=ids[inp.temp_id], parent_id=ids.get(inp.parent_temp_id),
+                        title=inp.title, content=inp.content, content_json=inp.content_json,
+                        position=inp.position)
+        for inp in inputs
+    )
+    return SimpleNamespace(
+        number=data.get("number") or "—",
+        status="Borrador",
+        client_name=client.get("name") or "",
+        client_rut=client.get("rut") or "",
+        client_address=client.get("address"),
+        client_email=client.get("email"),
+        client_phone=client.get("phone"),
+        issue_date=data.get("issue_date") or "",
+        created_at=date.today().isoformat(),
+        sections=sections,
+    )
+
+
+def _render_preview_model(report, key: str) -> Path:
+    """Vista previa de ``report`` (guardado o armado desde el formulario) en
+    ``<tmp>/docpro/preview_<key>.pdf``."""
     import tempfile as _tmp
     from docpro_backend.db.session import SessionLocal
-    from docpro_backend.services.report_service import get_report, get_company, get_firma
+    from docpro_backend.services.report_service import get_company, get_firma
     from docpro_backend.services.pdf_service import render_report_pdf
     from docpro_backend.services.theme_service import get_theme, get_header_imagen
 
     tmp_dir = Path(_tmp.gettempdir()) / "docpro"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    path = tmp_dir / f"preview_{doc_id}_{slot}.pdf"
+    path = tmp_dir / f"preview_{key}.pdf"
 
     session = SessionLocal()
     try:
-        report       = get_report(session, doc_id)
         company      = get_company(session)
         firma_nombre, firma_cargo, firma_imagen = get_firma(session)
         theme        = get_theme(session)

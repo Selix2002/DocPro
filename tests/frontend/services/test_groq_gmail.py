@@ -67,22 +67,28 @@ def test_fs80_button_uses_whole_field_text(qtbot, fake_groq, online, sync_pool, 
 # ── FS-81 ───────────────────────────────────────────────────────────────────
 
 def test_fs81_status_error_falls_back_to_next_model(fake_groq, online):
-    """FS-81: ``APIStatusError`` → se prueba el siguiente modelo de la cadena."""
+    """FS-81: ``APIStatusError`` (404 modelo no disponible, 429, 5xx) o timeout →
+    se prueba el siguiente modelo (70b → gpt-oss-120b → 8b), sin reintentos del SDK."""
     from docpro_frontend.services.groq_service import GroqService
 
-    fake_groq.replies[MODEL] = fake_groq.status_error(503)
-    fake_groq.replies["groq/compound-mini"] = "Texto del respaldo."
-    assert GroqService().improve_text("x", "gsk_x", MODEL) == ("Texto del respaldo.", "groq/compound-mini")
-    assert [c["model"] for c in fake_groq.calls] == [MODEL, "groq/compound-mini"]
+    fake_groq.replies[MODEL] = fake_groq.status_error(404)
+    fake_groq.replies["openai/gpt-oss-120b"] = fake_groq.timeout_error()
+    fake_groq.replies["llama-3.1-8b-instant"] = "Texto del respaldo."
+    assert GroqService().improve_text("x", "gsk_x", MODEL) == ("Texto del respaldo.", "llama-3.1-8b-instant")
+    assert [c["model"] for c in fake_groq.calls] == [MODEL, "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
+    assert {c["client_kwargs"]["max_retries"] for c in fake_groq.calls} == {0}
+    # gpt-oss razona: se pide razonamiento bajo; a los Llama no se les pasa.
+    assert fake_groq.calls[1]["kwargs"]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in fake_groq.calls[0]["kwargs"]
 
 
 def test_fs81_all_models_fail_returns_none(fake_groq, online):
-    """FS-81: si todos los modelos devuelven error de estado → (None, None)."""
+    """FS-81: si los tres modelos fallan → (None, None)."""
     from docpro_frontend.services.groq_service import GroqService
 
     fake_groq.default_reply = fake_groq.status_error(429)
     assert GroqService().improve_text("x", "gsk_x", MODEL) == (None, None)
-    assert len(fake_groq.calls) == 2
+    assert len(fake_groq.calls) == 3
 
 
 @pytest.mark.parametrize("error", ["auth_error", "connection_error"])

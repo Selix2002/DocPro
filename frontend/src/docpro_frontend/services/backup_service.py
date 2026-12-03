@@ -5,6 +5,8 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
+from docpro_frontend.services.busy import busy_overlay, wait
+
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
@@ -31,7 +33,8 @@ class BackupService:
         )
         if not dest:
             return None
-        shutil.copy2(db_path, dest)
+        with busy_overlay(parent, "Exportando la copia de seguridad…"):
+            wait(lambda: shutil.copy2(db_path, dest))
         return datetime.now().isoformat()
 
     @staticmethod
@@ -82,10 +85,15 @@ class BackupService:
 
         if before_replace is not None:
             before_replace()
+        with busy_overlay(parent, "Restaurando la copia de seguridad…"):
+            wait(lambda: self._replace_db(src, db_path))
+        return True
+
+    def _replace_db(self, src: str, db_path: Path) -> None:
+        """Guarda la BD actual como copia de seguridad y la reemplaza por ``src``."""
         if Path(db_path).exists():
             shutil.copy2(db_path, self.safety_copy_path(db_path))
         shutil.copy2(src, db_path)
-        return True
 
     def undo_restore(self, db_path: Path) -> bool:
         """Vuelve a la BD previa a la última restauración, si hay copia."""
